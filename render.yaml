@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: astra-v1-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install .
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5
+      - key: CORS_ORIGINS
+        fromService:
+          type: web
+          name: astra-v1-ui
+          envVarKey: RENDER_EXTERNAL_URL
+
+  - type: web
+    name: astra-v1-ui
+    runtime: static
+    buildCommand: npm ci && npm run build
+    staticPublishPath: work/dist
+    envVars:
+      - key: VITE_API_BASE_URL
+        fromService:
+          type: web
+          name: astra-v1-api
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: VITE_SUPABASE_URL
+        sync: false
+      - key: VITE_SUPABASE_PUBLISHABLE_KEY
+        sync: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

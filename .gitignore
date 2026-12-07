@@ -1,0 +1,14 @@
+node_modules/
+dist/
+work/
+.venv/
+__pycache__/
+.pytest_cache/
+.env*
+!.env.example
+backend/.env*
+!backend/.env.example
+supabase/.temp/
+coverage/
+*.egg-info/
+
