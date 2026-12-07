@@ -1,8 +1,11 @@
 """ASTRA research API. Simulated market values are always labeled as such."""
 
+import asyncio
+import threading
 from datetime import datetime
 
-from fastapi import FastAPI, HTTPException
+import httpx
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -11,10 +14,12 @@ from app.market_contracts import market_overview_payload, system_status_payload
 from app.market.risk import RiskSettings, market_session_status
 from app.market.service import DEMO_INSTRUMENTS, MarketDataService, normalize_instrument
 from app.market.strategies import STRATEGY_CATALOG
+from app.market.upstox import INSTRUMENT_KEY_RE, UpstoxMarketDataProvider, extract_live_update, search_upstox_instruments
 from app.settings import Settings
 
 settings = Settings.from_environment()
-market_service = MarketDataService()
+market_provider = UpstoxMarketDataProvider(settings.upstox_access_token) if settings.upstox_configured else None
+market_service = MarketDataService(provider=market_provider) if market_provider else MarketDataService()
 analysis_provider = UnconfiguredAnalysisProvider()
 app = FastAPI(
     title="ASTRA API",
@@ -30,6 +35,41 @@ app.add_middleware(
 )
 
 
+async def _verify_market_owner_token(access_token: str) -> dict:
+    if not settings.market_owner_auth_configured:
+        raise HTTPException(status_code=503, detail="Personal market-data access is not configured")
+    try:
+        async with httpx.AsyncClient(timeout=8) as client:
+            response = await client.get(
+                f"{settings.supabase_url.rstrip('/')}/auth/v1/user",
+                headers={
+                    "apikey": settings.supabase_publishable_key,
+                    "Authorization": f"Bearer {access_token}",
+                },
+            )
+    except httpx.RequestError as error:
+        raise HTTPException(status_code=503, detail="Account verification is temporarily unavailable") from error
+    if response.status_code != 200:
+        raise HTTPException(status_code=401, detail="Sign in is required")
+    user = response.json()
+    user_id = str(user.get("id", "")).strip() if isinstance(user, dict) else ""
+    if not user_id or user_id != settings.upstox_allowed_user_id:
+        raise HTTPException(status_code=403, detail="Market data is restricted to the personal account owner")
+    return {"id": user_id}
+
+
+async def _require_upstox_owner_if_enabled(
+    authorization: str | None = Header(default=None),
+) -> dict | None:
+    if not settings.upstox_requested:
+        return None
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Sign in to your personal ASTRA account")
+    if not settings.upstox_configured:
+        raise HTTPException(status_code=503, detail="Upstox access token is not configured")
+    return await _verify_market_owner_token(authorization.removeprefix("Bearer ").strip())
+
+
 @app.get("/api/v1/health", tags=["system"])
 def health() -> dict:
     return {"status": "ok", "service": "astra-api", "version": app.version}
@@ -40,17 +80,17 @@ def system_status() -> dict:
     result = system_status_payload(
         supabase_configured=settings.supabase_configured,
         market_data_configured=settings.market_data_configured,
-        market_data_adapter_ready=False,
+        market_data_adapter_ready=not market_service.provider.simulated,
         openai_configured=settings.openai_configured,
     )
-    result["demo_data"] = "simulated"
+    result["demo_data"] = "simulated" if market_service.provider.simulated else "unavailable"
     result["live_execution"] = "disabled"
     return result
 
 
 @app.get("/api/v1/market/overview", tags=["market"])
-def market_overview() -> dict:
-    # A provider key alone is not sufficient; only an implemented, licensed adapter may emit quotes.
+def market_overview(owner: dict | None = Depends(_require_upstox_owner_if_enabled)) -> dict:
+    # Upstox values are returned only to the verified personal account owner.
     return market_overview_payload(provider_configured=settings.market_data_configured)
 
 
@@ -105,7 +145,14 @@ class AnalysisRequest(BaseModel):
 
 
 @app.get("/api/v1/market/instruments", tags=["market"])
-def market_instruments() -> dict:
+def market_instruments(owner: dict | None = Depends(_require_upstox_owner_if_enabled)) -> dict:
+    if not market_service.provider.simulated:
+        return {
+            "universe": "upstox-personal",
+            "simulated": False,
+            "instruments": [],
+            "message": "Search Upstox instruments and add them to your private watchlist.",
+        }
     return {
         "universe": "synthetic-demo-universe",
         "simulated": True,
@@ -120,12 +167,13 @@ def market_strategies() -> dict:
 
 
 @app.get("/api/v1/market/data-status", tags=["market"])
-def market_data_status() -> dict:
+def market_data_status(owner: dict | None = Depends(_require_upstox_owner_if_enabled)) -> dict:
+    live_provider = not market_service.provider.simulated
     return {
         **market_service.health(),
         "session": market_session_status(),
-        "real_market_feed": "not_configured",
-        "index_quotes": "unavailable",
+        "real_market_feed": "upstox-v3-websocket" if live_provider else "not_configured",
+        "index_quotes": "available_via_instrument_search" if live_provider else "unavailable",
     }
 
 
@@ -136,9 +184,14 @@ def market_candles(
     limit: int = 260,
     name: str | None = None,
     exchange: str | None = None,
+    provider_symbol: str | None = None,
+    instrument_token: str | None = None,
+    owner: dict | None = Depends(_require_upstox_owner_if_enabled),
 ) -> dict:
     try:
-        instrument = normalize_instrument(symbol, name=name, exchange=exchange)
+        instrument = normalize_instrument(
+            symbol, name=name, exchange=exchange, provider_symbol=provider_symbol, instrument_token=instrument_token,
+        )
         return market_service.fetch(instrument, interval=interval, limit=limit)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -147,7 +200,7 @@ def market_candles(
 
 
 @app.post("/api/v1/market/scanner", tags=["market"])
-def market_scanner(request: ScannerRequest) -> dict:
+def market_scanner(request: ScannerRequest, owner: dict | None = Depends(_require_upstox_owner_if_enabled)) -> dict:
     try:
         instruments = [normalize_instrument(**item.model_dump()) for item in request.instruments]
         return market_service.scan(
@@ -169,6 +222,102 @@ def market_scanner(request: ScannerRequest) -> dict:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail="Market data provider request failed") from error
+
+
+@app.get("/api/v1/market/search", tags=["market"])
+def market_search(
+    query: str = Query(min_length=2, max_length=50),
+    exchange: str = Query(default="NSE", pattern="^(NSE|BSE)$"),
+    owner: dict | None = Depends(_require_upstox_owner_if_enabled),
+) -> dict:
+    if not settings.upstox_configured:
+        raise HTTPException(status_code=503, detail="Upstox market data is not configured")
+    try:
+        instruments = search_upstox_instruments(settings.upstox_access_token, query, exchange)
+        return {"provider": "upstox", "instruments": instruments}
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail="Upstox instrument search failed") from error
+
+
+@app.websocket("/api/v1/market/stream")
+async def market_stream(websocket: WebSocket, instrument_key: str = Query(max_length=100)) -> None:
+    await websocket.accept()
+    if not settings.upstox_configured:
+        await websocket.close(code=1013, reason="Upstox feed is not configured")
+        return
+    if not instrument_key or not INSTRUMENT_KEY_RE.fullmatch(instrument_key):
+        await websocket.close(code=4400, reason="Unsupported Upstox instrument")
+        return
+
+    try:
+        auth_message = await asyncio.wait_for(websocket.receive_json(), timeout=10)
+        access_token = auth_message.get("access_token") if isinstance(auth_message, dict) else None
+        if not isinstance(access_token, str) or not access_token:
+            raise HTTPException(status_code=401, detail="Sign in is required")
+        await _verify_market_owner_token(access_token)
+    except asyncio.TimeoutError:
+        await websocket.close(code=4401, reason="Authentication timeout")
+        return
+    except HTTPException:
+        await websocket.close(code=4403, reason="Market stream is restricted to the account owner")
+        return
+    except WebSocketDisconnect:
+        return
+
+    try:
+        import upstox_client
+
+        configuration = upstox_client.Configuration()
+        configuration.access_token = settings.upstox_access_token
+        api_client = upstox_client.ApiClient(configuration)
+        streamer = upstox_client.MarketDataStreamerV3(api_client, [instrument_key], "full")
+    except Exception:
+        await websocket.close(code=1011, reason="Upstox stream is unavailable")
+        return
+
+    loop = asyncio.get_running_loop()
+    updates: asyncio.Queue[dict] = asyncio.Queue(maxsize=32)
+
+    def on_message(message: object) -> None:
+        update = extract_live_update(message, instrument_key)
+        if update is None:
+            return
+        def enqueue() -> None:
+            if updates.full():
+                try:
+                    updates.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            updates.put_nowait(update)
+        loop.call_soon_threadsafe(enqueue)
+
+    def on_error(error: object) -> None:
+        def enqueue_error() -> None:
+            if not updates.full():
+                updates.put_nowait({"type": "error", "message": "Upstox live stream disconnected"})
+        loop.call_soon_threadsafe(enqueue_error)
+
+    streamer.on("message", on_message)
+    streamer.on("error", on_error)
+    stream_thread = threading.Thread(target=streamer.connect, name="astra-upstox-stream", daemon=True)
+    stream_thread.start()
+    try:
+        while True:
+            try:
+                update = await asyncio.wait_for(updates.get(), timeout=35)
+            except asyncio.TimeoutError:
+                await websocket.send_json({"type": "status", "state": "waiting_for_ticks"})
+                continue
+            await websocket.send_json(update)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        try:
+            await asyncio.to_thread(streamer.disconnect)
+        except Exception:
+            pass
 
 
 @app.post("/api/v1/market/instruments/validate", tags=["market"])

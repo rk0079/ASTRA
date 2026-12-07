@@ -9,6 +9,8 @@ description = "ASTRA Phase 1 API foundation"
 requires-python = ">=3.10"
 dependencies = [
   "fastapi>=0.115,<1",
+  "httpx==0.28.1",
+  "upstox-python-sdk==2.31.0",
   "uvicorn[standard]>=0.30,<1",
   "pydantic>=2.8,<3",
   "python-dotenv>=1.0,<2"

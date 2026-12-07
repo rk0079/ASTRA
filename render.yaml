@@ -15,6 +15,16 @@ services:
           type: web
           name: astra-v1-ui
           envVarKey: RENDER_EXTERNAL_URL
+      - key: SUPABASE_URL
+        value: https://clmmwmjbvxvriazqnoor.supabase.co
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: MARKET_DATA_PROVIDER
+        value: upstox
+      - key: UPSTOX_ACCESS_TOKEN
+        sync: false
+      - key: UPSTOX_ALLOWED_USER_ID
+        sync: false
 
   - type: web
     name: astra-v1-ui
@@ -27,6 +37,8 @@ services:
           type: web
           name: astra-v1-api
           envVarKey: RENDER_EXTERNAL_URL
+      - key: VITE_MARKET_DATA_PROVIDER
+        value: upstox
       - key: VITE_SUPABASE_URL
         sync: false
       - key: VITE_SUPABASE_PUBLISHABLE_KEY

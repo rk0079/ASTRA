@@ -1,3 +1,5 @@
+import { supabase } from "./lib/supabase";
+
 export type Availability = "available" | "unavailable" | "degraded";
 
 export interface MarketIndex {
@@ -170,11 +172,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   headers.set("Accept", "application/json");
   if (init?.body) headers.set("Content-Type", "application/json");
+  if (supabase) {
+    const { data } = await supabase.auth.getSession();
+    if (data.session?.access_token) headers.set("Authorization", `Bearer ${data.session.access_token}`);
+  }
   const response = await fetch(apiBase + path, {
     ...init,
     headers,
   });
-  if (!response.ok) throw new Error("API returned " + response.status);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+    const detail = typeof body?.detail === "string" ? body.detail : `API returned ${response.status}`;
+    throw new Error(detail);
+  }
   return (await response.json()) as T;
 }
 
@@ -189,8 +199,24 @@ export const getCandles = (symbol: string, interval: string, instrument?: Instru
   const query = new URLSearchParams({ interval, limit: "260" });
   if (instrument?.name) query.set("name", instrument.name);
   if (instrument?.exchange) query.set("exchange", instrument.exchange);
+  if (instrument?.provider_symbol) query.set("provider_symbol", instrument.provider_symbol);
+  if (instrument?.instrument_token) query.set("instrument_token", instrument.instrument_token);
   return request<CandleResponse>(`/api/v1/market/candles/${encodeURIComponent(symbol)}?${query}`);
 };
+export const searchUpstoxInstruments = (query: string, exchange: string) => {
+  const params = new URLSearchParams({ query, exchange });
+  return request<{ provider: "upstox"; instruments: Instrument[] }>(`/api/v1/market/search?${params}`);
+};
+export async function openMarketStream(instrumentKey: string): Promise<WebSocket> {
+  if (!supabase) throw new Error("Sign in to your ASTRA account to open the personal market feed");
+  const { data } = await supabase.auth.getSession();
+  const accessToken = data.session?.access_token;
+  if (!accessToken) throw new Error("Sign in to your ASTRA account to open the personal market feed");
+  const streamBase = apiBase.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
+  const socket = new WebSocket(`${streamBase}/api/v1/market/stream?instrument_key=${encodeURIComponent(instrumentKey)}`);
+  socket.addEventListener("open", () => socket.send(JSON.stringify({ access_token: accessToken })), { once: true });
+  return socket;
+}
 export const scanMarket = (payload: {
   instruments: Instrument[];
   interval: string;

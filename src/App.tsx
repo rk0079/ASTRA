@@ -93,6 +93,7 @@ function App() {
   const [system, setSystem] = useState<SystemStatus | null>(null);
   const [apiError, setApiError] = useState(false);
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [userId, setUserId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const title = useMemo(() => navItems.find((item) => item.path === location.pathname)?.label ?? "Dashboard", [location.pathname]);
 
@@ -108,9 +109,15 @@ function App() {
       });
     if (supabase) {
       supabase.auth.getSession().then(({ data }) => {
-        if (active) setUserEmail(data.session?.user.email ?? null);
+        if (active) {
+          setUserEmail(data.session?.user.email ?? null);
+          setUserId(data.session?.user.id ?? null);
+        }
       });
-      const { data } = supabase.auth.onAuthStateChange((_event, session) => setUserEmail(session?.user.email ?? null));
+      const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+        setUserEmail(session?.user.email ?? null);
+        setUserId(session?.user.id ?? null);
+      });
       return () => {
         active = false;
         data.subscription.unsubscribe();
@@ -162,7 +169,7 @@ function App() {
 
         <Routes>
           <Route path="/" element={<MarketWorkspace section="/" />} />
-          <Route path="/settings" element={<SettingsPage userEmail={userEmail} onSignOut={signOut} />} />
+          <Route path="/settings" element={<SettingsPage userEmail={userEmail} userId={userId} onSignOut={signOut} />} />
           {navItems.filter((item) => item.path !== "/" && item.path !== "/settings").map((item) => (
             <Route key={item.path} path={item.path} element={isPhase2Section(item.path) ? <MarketWorkspace section={item.path} /> : <ModulePage title={item.label} phase={item.phase} description={moduleCopy[item.path]} />} />
           ))}
@@ -191,7 +198,7 @@ function ModulePage({ title, phase, description }: { title: string; phase: numbe
   </div>;
 }
 
-function SettingsPage({ userEmail, onSignOut }: { userEmail: string | null; onSignOut: () => void }) {
+function SettingsPage({ userEmail, userId, onSignOut }: { userEmail: string | null; userId: string | null; onSignOut: () => void }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
@@ -214,7 +221,7 @@ function SettingsPage({ userEmail, onSignOut }: { userEmail: string | null; onSi
     <section className="page-heading"><div><div className="eyebrow">ACCOUNT & CONFIGURATION</div><h1>Settings</h1><p>Manage identity and environment readiness.</p></div></section>
     <section className="panel settings-card">
       <div className="panel-heading"><div><span className="eyebrow">SUPABASE AUTH</span><h2>{userEmail ? "Account connected" : "Sign in"}</h2></div><span className={"foundation-tag " + (supabaseConfigured ? "configured" : "")}>{supabaseConfigured ? "CONFIGURED" : "SETUP REQUIRED"}</span></div>
-      {userEmail ? <div className="signed-in"><p>Signed in as <strong>{userEmail}</strong></p><button className="button button-quiet" onClick={onSignOut}>Sign out</button></div> : <form className="auth-form" onSubmit={signIn}>
+      {userEmail ? <div className="signed-in"><p>Signed in as <strong>{userEmail}</strong></p><p className="form-hint">Your Supabase user ID for the personal Upstox access allowlist:</p><code className="user-id-value">{userId ?? "Loading…"}</code><button className="button button-quiet" onClick={onSignOut}>Sign out</button></div> : <form className="auth-form" onSubmit={signIn}>
         <label>Email<input type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
         <label>Password<input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
         <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
@@ -223,7 +230,7 @@ function SettingsPage({ userEmail, onSignOut }: { userEmail: string | null; onSi
       {message && <p role="status" className="form-message">{message}</p>}
     </section>
     <section className="panel settings-card"><div className="panel-heading"><div><span className="eyebrow">INTEGRATIONS</span><h2>Provider status</h2></div><Settings size={18} className="panel-icon" /></div>
-      <StatusRow label="Market data" value="unavailable" detail="Licensed provider not configured" />
+      <StatusRow label="Market data" value="unavailable" detail={import.meta.env.VITE_MARKET_DATA_PROVIDER?.toLowerCase() === "upstox" ? "Upstox personal-use feed; owner sign-in required" : "Licensed provider not configured"} />
       <StatusRow label="OpenAI research" value="unavailable" detail="Server key and model access required" />
       <StatusRow label="Broker execution" value="disabled" detail="Disabled by default" />
     </section>

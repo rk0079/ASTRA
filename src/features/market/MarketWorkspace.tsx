@@ -6,6 +6,8 @@ import {
   getInstruments,
   getMarketOverview,
   getStrategies,
+  openMarketStream,
+  searchUpstoxInstruments,
   scanMarket,
   validateInstruments,
   type CandleResponse,
@@ -20,6 +22,7 @@ import { supabase } from "../../lib/supabase";
 
 const STORAGE_KEY = "astra.watchlist.v1";
 const STRATEGY_KEY = "astra.strategies.v1";
+const UPSTOX_ENABLED = (import.meta.env.VITE_MARKET_DATA_PROVIDER ?? "").toLowerCase() === "upstox";
 const DEMO_DEFAULTS: Instrument[] = [
   { symbol: "DEMO-ALPHA", name: "Simulated Alpha", exchange: "SIM", source: "synthetic-demo-universe" },
   { symbol: "DEMO-BETA", name: "Simulated Beta", exchange: "SIM", source: "synthetic-demo-universe" },
@@ -33,14 +36,14 @@ export function isPhase2Section(path: string) {
 }
 
 export function MarketWorkspace({ section }: { section: string }) {
-  const [watchlist, setWatchlist] = useState<Instrument[]>(readLocalWatchlist);
+  const [watchlist, setWatchlist] = useState<Instrument[]>(() => personalWatchlist(readLocalWatchlist()));
   const [strategies, setStrategies] = useState<StrategyDefinition[]>([]);
   const [enabledStrategies, setEnabledStrategies] = useState<string[]>(readEnabledStrategies);
   const [scan, setScan] = useState<ScannerResponse | null>(null);
   const [candles, setCandles] = useState<CandleResponse | null>(null);
   const [dataStatus, setDataStatus] = useState<DataStatus | null>(null);
   const [overview, setOverview] = useState<MarketOverview | null>(null);
-  const [selectedSymbol, setSelectedSymbol] = useState("DEMO-ALPHA");
+  const [selectedSymbol, setSelectedSymbol] = useState(UPSTOX_ENABLED ? "" : "DEMO-ALPHA");
   const [interval, setInterval] = useState("1d");
   const [search, setSearch] = useState("");
   const [exchangeFilter, setExchangeFilter] = useState("ALL");
@@ -55,6 +58,13 @@ export function MarketWorkspace({ section }: { section: string }) {
   const [importSource, setImportSource] = useState("");
   const [importDate, setImportDate] = useState("");
   const [importMessage, setImportMessage] = useState("");
+  const [providerQuery, setProviderQuery] = useState("");
+  const [providerExchange, setProviderExchange] = useState("NSE");
+  const [providerResults, setProviderResults] = useState<Instrument[]>([]);
+  const [providerSearchMessage, setProviderSearchMessage] = useState("");
+  const [providerSearchBusy, setProviderSearchBusy] = useState(false);
+  const [liveQuote, setLiveQuote] = useState<{ price: number; timestamp: string } | null>(null);
+  const [streamState, setStreamState] = useState<"idle" | "connecting" | "connected" | "waiting" | "error">("idle");
   const [capital, setCapital] = useState("0");
   const [exposure, setExposure] = useState("0");
   const [openPositions, setOpenPositions] = useState("0");
@@ -67,17 +77,27 @@ export function MarketWorkspace({ section }: { section: string }) {
 
   useEffect(() => {
     let alive = true;
-    getStrategies().then((result) => {
-      if (!alive) return;
-      setStrategies(result.strategies);
-      setEnabledStrategies((current) => current.length ? current : result.strategies.map((item) => item.key));
-    }).catch((reason: unknown) => alive && setError(errorText(reason)));
-    getDataStatus().then((result) => alive && setDataStatus(result)).catch(() => undefined);
-    getMarketOverview().then((result) => alive && setOverview(result)).catch(() => undefined);
-    getInstruments().then((result) => {
-      if (alive && !readLocalWatchlist().length) setWatchlist(result.instruments);
-    }).catch(() => undefined);
-    return () => { alive = false; };
+    const loadWorkspaceData = () => {
+      getStrategies().then((result) => {
+        if (!alive) return;
+        setStrategies(result.strategies);
+        setEnabledStrategies((current) => current.length ? current : result.strategies.map((item) => item.key));
+      }).catch((reason: unknown) => alive && setError(errorText(reason)));
+      getDataStatus().then((result) => alive && setDataStatus(result)).catch(() => undefined);
+      getMarketOverview().then((result) => alive && setOverview(result)).catch(() => undefined);
+      getInstruments().then((result) => {
+        if (!alive) return;
+        if (!result.simulated) setWatchlist((current) => personalWatchlist(current));
+        else if (!readLocalWatchlist().length) setWatchlist(result.instruments);
+      }).catch(() => undefined);
+    };
+    loadWorkspaceData();
+    // Supabase auth callbacks run inside its auth lock. Defer API calls so their
+    // getSession() checks cannot wait on the callback that invoked them.
+    const subscription = supabase?.auth.onAuthStateChange(() => {
+      window.setTimeout(loadWorkspaceData, 0);
+    });
+    return () => { alive = false; subscription?.data.subscription.unsubscribe(); };
   }, []);
 
   useEffect(() => {
@@ -87,12 +107,12 @@ export function MarketWorkspace({ section }: { section: string }) {
     const loadPreference = async (userId: string | null) => {
       setOwnerId(userId);
       if (!userId) {
-        setWatchlist(readLocalWatchlist());
+        setWatchlist(personalWatchlist(readLocalWatchlist()));
         setPreferencesReady(true);
         return;
       }
       setPreferencesReady(false);
-      setWatchlist(DEMO_DEFAULTS);
+      setWatchlist(UPSTOX_ENABLED ? [] : DEMO_DEFAULTS);
       const { data, error: preferenceError } = await client
         .from("user_preferences")
         .select("value")
@@ -101,16 +121,18 @@ export function MarketWorkspace({ section }: { section: string }) {
       if (!alive) return;
       if (preferenceError) {
         setSaveNote("Could not load the account watchlist; using this device's local list.");
-        setWatchlist(readLocalWatchlist());
+        setWatchlist(personalWatchlist(readLocalWatchlist()));
       } else if (Array.isArray(data?.value)) {
         setWatchlist(data.value.filter(isInstrument));
       } else {
-        setWatchlist(DEMO_DEFAULTS);
+        setWatchlist(UPSTOX_ENABLED ? [] : DEMO_DEFAULTS);
       }
       setPreferencesReady(true);
     };
     client.auth.getSession().then(({ data }) => loadPreference(data.session?.user.id ?? null));
-    const { data } = client.auth.onAuthStateChange((_event, session) => { void loadPreference(session?.user.id ?? null); });
+    const { data } = client.auth.onAuthStateChange((_event, session) => {
+      window.setTimeout(() => { void loadPreference(session?.user.id ?? null); }, 0);
+    });
     return () => { alive = false; data.subscription.unsubscribe(); };
   }, []);
 
@@ -138,6 +160,11 @@ export function MarketWorkspace({ section }: { section: string }) {
   }, [enabledStrategies]);
 
   const runScan = useCallback(async () => {
+    if (!watchlist.length) {
+      setScan(null);
+      setError(UPSTOX_ENABLED ? "Search Upstox and add an instrument to your watchlist first." : "Your watchlist is empty.");
+      return;
+    }
     setScanBusy(true);
     setError("");
     try {
@@ -168,19 +195,68 @@ export function MarketWorkspace({ section }: { section: string }) {
     }, [preferencesReady, interval, watchlist]);
 
   const selectedInstrument = useMemo(
-    () => watchlist.find((instrument) => instrument.symbol === selectedSymbol) ?? scan?.rows.find((row) => row.instrument.symbol === selectedSymbol)?.instrument ?? DEMO_DEFAULTS[0],
+    () => watchlist.find((instrument) => instrument.symbol === selectedSymbol) ?? scan?.rows.find((row) => row.instrument.symbol === selectedSymbol)?.instrument ?? watchlist[0] ?? null,
     [watchlist, selectedSymbol, scan],
   );
 
   useEffect(() => {
     let alive = true;
+    let socket: WebSocket | null = null;
+    setLiveQuote(null);
+    if (!preferencesReady) {
+      setChartBusy(false);
+      return () => { alive = false; };
+    }
+    if (!selectedInstrument) {
+      setCandles(null);
+      setStreamState("idle");
+      setChartBusy(false);
+      return () => { alive = false; };
+    }
     setChartBusy(true);
     getCandles(selectedInstrument.symbol, interval, selectedInstrument)
-      .then((result) => alive && setCandles(result))
-      .catch((reason: unknown) => alive && setError(errorText(reason)))
+      .then(async (result) => {
+        if (!alive) return;
+        setCandles(result);
+        if (result.provider === "upstox" && selectedInstrument.provider_symbol) {
+          setStreamState("connecting");
+          socket = await openMarketStream(selectedInstrument.provider_symbol);
+          if (!alive) {
+            socket.close();
+            return;
+          }
+          socket.onopen = () => alive && setStreamState("connected");
+          socket.onmessage = (event) => {
+            try {
+              const update = JSON.parse(String(event.data)) as { type?: string; price?: number; timestamp?: string; state?: string; message?: string };
+              if (update.type === "tick" && typeof update.price === "number") {
+                const timestamp = update.timestamp ?? new Date().toISOString();
+                setLiveQuote({ price: update.price, timestamp });
+                setCandles((current) => current ? mergeLivePrice(current, update.price!, timestamp, interval) : current);
+              } else if (update.type === "status") {
+                setStreamState("waiting");
+              } else if (update.type === "error") {
+                setStreamState("error");
+                setError(update.message ?? "Upstox live feed disconnected.");
+              }
+            } catch {
+              setStreamState("error");
+            }
+          };
+          socket.onerror = () => alive && setStreamState("error");
+          socket.onclose = () => alive && setStreamState((current) => current === "error" ? current : "idle");
+        } else {
+          setStreamState("idle");
+        }
+      })
+      .catch((reason: unknown) => {
+        if (!alive) return;
+        setStreamState("error");
+        setError(errorText(reason));
+      })
       .finally(() => alive && setChartBusy(false));
-    return () => { alive = false; };
-  }, [selectedInstrument, interval]);
+    return () => { alive = false; socket?.close(); };
+  }, [selectedInstrument?.symbol, selectedInstrument?.provider_symbol, interval, preferencesReady, ownerId]);
 
   const filteredRows = useMemo(() => (scan?.rows ?? []).filter((row) => {
     const query = search.trim().toLowerCase();
@@ -191,6 +267,10 @@ export function MarketWorkspace({ section }: { section: string }) {
   const actionable = signals.filter((signal) => signal.direction === "BULLISH" || signal.direction === "BEARISH");
   const eligibleCount = (scan?.rows ?? []).flatMap((row) => row.risk_checks).filter((check) => check.eligible).length;
   const title = section === "/" ? "Trading dashboard" : sectionTitle(section);
+  const marketIsSimulated = scan?.simulated ?? candles?.simulated ?? dataStatus?.simulated ?? !UPSTOX_ENABLED;
+  const providerBadge = candles?.provider === "upstox"
+    ? streamState === "connected" ? "UPSTOX LIVE · PERSONAL USE" : "UPSTOX · PERSONAL USE"
+    : UPSTOX_ENABLED ? "UPSTOX SETUP · PERSONAL USE" : "SIMULATED — NOT EXCHANGE PRICES";
 
   async function selectCsv(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -230,18 +310,46 @@ export function MarketWorkspace({ section }: { section: string }) {
     }
   }
 
+  async function findProviderInstruments() {
+    if (providerQuery.trim().length < 2) {
+      setProviderSearchMessage("Enter at least two characters to search Upstox.");
+      return;
+    }
+    setProviderSearchBusy(true);
+    setProviderSearchMessage("");
+    try {
+      const result = await searchUpstoxInstruments(providerQuery.trim(), providerExchange);
+      setProviderResults(result.instruments);
+      setProviderSearchMessage(result.instruments.length ? `${result.instruments.length} matching NSE/BSE instruments.` : "No matching equities or indices found.");
+    } catch (reason) {
+      setProviderResults([]);
+      setProviderSearchMessage(errorText(reason));
+    } finally {
+      setProviderSearchBusy(false);
+    }
+  }
+
+  function addProviderInstrument(instrument: Instrument) {
+    setWatchlist((current) => current.some((item) => item.provider_symbol === instrument.provider_symbol)
+      ? current
+      : [...current, instrument]);
+    setSelectedSymbol(instrument.symbol);
+    setProviderResults([]);
+    setProviderSearchMessage(`${instrument.symbol} added to your personal watchlist.`);
+  }
+
   const removeInstrument = (symbol: string) => setWatchlist((current) => current.filter((item) => item.symbol !== symbol));
 
   return <div className="page-content market-workspace">
     <section className="page-heading workspace-title">
       <div><div className="eyebrow">ASTRA V1 <span className="phase-label">RESEARCH MODE</span></div><h1>{title}</h1><p>Market data and quantitative research with visible provenance and fail-closed risk controls.</p></div>
-      <div className="workspace-actions"><span className="simulation-badge"><span /> SIMULATED — NOT EXCHANGE PRICES</span><button className="button button-quiet" onClick={() => void runScan()} disabled={scanBusy}><RefreshCw size={14} className={scanBusy ? "spin-icon" : ""} />{scanBusy ? "Scanning…" : "Run scan"}</button></div>
+      <div className="workspace-actions"><span className={marketIsSimulated ? "simulation-badge" : "market-live-badge"}><span />{providerBadge}</span><button className="button button-quiet" onClick={() => void runScan()} disabled={scanBusy}><RefreshCw size={14} className={scanBusy ? "spin-icon" : ""} />{scanBusy ? "Scanning…" : "Run scan"}</button></div>
     </section>
 
     {error && <div className="workspace-alert" role="status"><AlertTriangle size={15} />{error}</div>}
     <section className="workspace-stats">
       <Metric label="Watchlist" value={String(watchlist.length)} detail="user declared" icon={<Search size={16} />} />
-      <Metric label="Simulated instruments" value={String(scan?.rows.length ?? 0)} detail={`${scan?.interval ?? interval} candles`} icon={<BarChart3 size={16} />} />
+      <Metric label={marketIsSimulated ? "Simulated instruments" : "Watchlist instruments"} value={String(scan?.rows.length ?? 0)} detail={`${scan?.interval ?? interval} candles`} icon={<BarChart3 size={16} />} />
       <Metric label="Rule signals" value={String(actionable.length)} detail="not calibrated probabilities" icon={<Activity size={16} />} />
       <Metric label="Risk eligible" value={String(eligibleCount)} detail="paper-only gate" icon={<ShieldCheck size={16} />} />
     </section>
@@ -258,7 +366,7 @@ export function MarketWorkspace({ section }: { section: string }) {
 
     <div className="market-layout">
       <section className="panel scanner-panel">
-        <div className="panel-heading scanner-heading"><div><span className="eyebrow">{section === "/signals" ? "RULE OUTPUT" : "CONFIGURABLE UNIVERSE"}</span><h2>{section === "/signals" ? "Signal centre" : "Market scanner"}</h2></div><span className="simulated-tag">SIMULATED</span></div>
+        <div className="panel-heading scanner-heading"><div><span className="eyebrow">{section === "/signals" ? "RULE OUTPUT" : "CONFIGURABLE UNIVERSE"}</span><h2>{section === "/signals" ? "Signal centre" : "Market scanner"}</h2></div><span className="simulated-tag">{marketIsSimulated ? "SIMULATED" : "UPSTOX"}</span></div>
         <div className="scanner-toolbar">
           <label className="search-field"><Search size={14} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search symbol or company" /></label>
           <select value={exchangeFilter} onChange={(event) => setExchangeFilter(event.target.value)} aria-label="Filter by exchange">
@@ -269,17 +377,27 @@ export function MarketWorkspace({ section }: { section: string }) {
             {INTERVALS.map((value) => <option key={value} value={value}>{value}</option>)}
           </select>
         </div>
+        {UPSTOX_ENABLED && <div className="upstox-search-area">
+          <div className="scanner-toolbar upstox-search-toolbar">
+            <label className="search-field"><Search size={14} /><input value={providerQuery} onChange={(event) => setProviderQuery(event.target.value)} onKeyDown={(event) => event.key === "Enter" && void findProviderInstruments()} placeholder="Find an Upstox stock or index" /></label>
+            <select value={providerExchange} onChange={(event) => setProviderExchange(event.target.value)} aria-label="Upstox exchange"><option value="NSE">NSE</option><option value="BSE">BSE</option></select>
+            <button className="button button-quiet" onClick={() => void findProviderInstruments()} disabled={providerSearchBusy}><Search size={13} />{providerSearchBusy ? "Searching…" : "Search Upstox"}</button>
+          </div>
+          {providerResults.length > 0 && <div className="upstox-search-results">{providerResults.map((instrument) => <button key={instrument.provider_symbol} onClick={() => addProviderInstrument(instrument)}><strong>{instrument.symbol}</strong><span>{instrument.name}</span><small>{instrument.exchange} · Add</small></button>)}</div>}
+          {providerSearchMessage && <p className="import-result" role="status">{providerSearchMessage}</p>}
+        </div>}
         <div className="table-wrap"><table className="market-table">
-          <thead><tr><th>Instrument</th><th>Sim close</th><th>Vs prev bar</th><th>Volume</th><th>RSI 14</th><th>EMA alignment</th><th>Signal</th></tr></thead>
+          <thead><tr><th>Instrument</th><th>{marketIsSimulated ? "Sim close" : "Close"}</th><th>Vs prev bar</th><th>Volume</th><th>RSI 14</th><th>EMA alignment</th><th>Signal</th></tr></thead>
           <tbody>{filteredRows.map((row) => <ScannerTableRow key={row.instrument.symbol} row={row} selected={selectedSymbol === row.instrument.symbol} enabledStrategies={enabledStrategies} onSelect={() => setSelectedSymbol(row.instrument.symbol)} />)}</tbody>
-        </table>{!filteredRows.length && <div className="table-empty">{scanBusy ? "Loading simulated candle batches…" : "No instruments match this filter. Add a symbol or clear search."}</div>}</div>
-        <div className="table-footer"><span>{scan?.market_data_label ?? "SIMULATED — no exchange feed connected"}</span><span>{scan?.scanned_at ? `Updated ${formatTime(scan.scanned_at)}` : "Awaiting scan"}</span></div>
+        </table>{!filteredRows.length && <div className="table-empty">{scanBusy ? "Loading market candles…" : UPSTOX_ENABLED && !watchlist.length ? "Search Upstox above and add an instrument to start." : "No instruments match this filter. Add a symbol or clear search."}</div>}</div>
+        <div className="table-footer"><span>{scan?.market_data_label ?? (UPSTOX_ENABLED ? "Private Upstox market data · signed-in owner only" : "SIMULATED — no exchange feed connected")}</span><span>{scan?.scanned_at ? `Updated ${formatTime(scan.scanned_at)}` : "Awaiting scan"}</span></div>
       </section>
 
       <section className="panel chart-panel">
-        <div className="panel-heading chart-heading"><div><span className="eyebrow">CANDLE ANALYSIS <span className="simulated-tag inline-tag">SIM</span></span><h2>{selectedInstrument.symbol} <span>{selectedInstrument.name}</span></h2></div><select value={interval} onChange={(event) => setInterval(event.target.value)} aria-label="Chart interval">{INTERVALS.map((value) => <option key={value}>{value}</option>)}</select></div>
+        <div className="panel-heading chart-heading"><div><span className="eyebrow">CANDLE ANALYSIS <span className="simulated-tag inline-tag">{candles?.provider === "upstox" ? streamState === "connected" ? "LIVE" : "UPSTOX" : "SIM"}</span></span><h2>{selectedInstrument?.symbol ?? "Select an instrument"} <span>{selectedInstrument?.name ?? ""}</span></h2></div><select value={interval} onChange={(event) => setInterval(event.target.value)} aria-label="Chart interval">{INTERVALS.map((value) => <option key={value}>{value}</option>)}</select></div>
+        {liveQuote && <div className="live-quote"><strong>{formatNumber(liveQuote.price)}</strong><span>LIVE PRICE · {formatTime(liveQuote.timestamp)}</span><small>{streamState === "connected" ? "Upstox stream connected" : streamState}</small></div>}
         {chartBusy && <div className="chart-loading">Loading candles and indicators…</div>}
-        {candles?.candles.length ? <PriceChart response={candles} /> : <div className="chart-empty">No candles available for this selection.</div>}
+        {candles?.candles.length ? <PriceChart response={candles} /> : <div className="chart-empty">{UPSTOX_ENABLED && !selectedInstrument ? "Search Upstox above and add an instrument to open its chart." : "No candles available for this selection."}</div>}
         {candles && <div className="chart-provenance">{candles.market_data_label} · {candles.quality.usable ? "quality checks passed" : `quality warning: ${candles.quality.reasons.join(", ") || "data unavailable"}`} · {candles.last_candle_at ? `last candle ${formatTime(candles.last_candle_at)}` : "no timestamp"}</div>}
       </section>
     </div>
@@ -291,7 +409,7 @@ export function MarketWorkspace({ section }: { section: string }) {
         <span className="signal-strategy">{signal.strategy_name}</span>
         <p>{signal.explanation}</p>
         <div className="signal-meta"><span>Rule score {signal.evidence_score}/100</span><span>{signal.risk_reward_ratio ? `${signal.risk_reward_ratio.toFixed(1)}R` : "No plan"}</span></div>
-        <div className="signal-warning">Evidence score; not a probability of profit. Synthetic input data.</div>
+        <div className="signal-warning">Evidence score; not a probability of profit. {signal.simulated ? "Synthetic input data." : "Upstox personal-use data."}</div>
       </article>)}{!signals.length && <div className="table-empty">No strategy output yet. Start the API and run a scan.</div>}</div>
     </section>}
 
@@ -301,7 +419,7 @@ export function MarketWorkspace({ section }: { section: string }) {
       {section === "/monitoring" && <MonitoringPanel status={dataStatus} scan={scan} />}
     </section>
 
-    <footer className="workspace-footer">Synthetic prices and rule scores are for interface development only. Index data, exchange memberships, performance, and trade eligibility are not represented as verified.</footer>
+    <footer className="workspace-footer">{UPSTOX_ENABLED ? "Upstox market data is restricted to your own private use and is available only after signing into the configured ASTRA account. Live order execution remains disabled." : "Synthetic prices and rule scores are for interface development only. Index data, exchange memberships, performance, and trade eligibility are not represented as verified."}</footer>
   </div>;
 }
 
@@ -316,7 +434,7 @@ function IndexStatus({ overview }: { overview: MarketOverview | null }) {
     { name: "BANK NIFTY", symbol: "BANKNIFTY", price: null, change_percent: null, state: "unavailable" as const, reason: null, source: null, as_of: null },
     { name: "INDIA VIX", symbol: "INDIAVIX", price: null, change_percent: null, state: "unavailable" as const, reason: null, source: null, as_of: null },
   ];
-  return <section className="index-status-grid">{indices.map((index) => <article className="index-status-card" key={index.symbol}><span>{index.name}</span><strong>—</strong><small>Real quote unavailable</small><em>NO LICENSED FEED</em></article>)}</section>;
+  return <section className="index-status-grid">{indices.map((index) => <article className="index-status-card" key={index.symbol}><span>{index.name}</span><strong>—</strong><small>Quote panel is not connected</small><em>ADD VIA UPSTOX SEARCH</em></article>)}</section>;
 }
 
 function ScannerTableRow({ row, selected, enabledStrategies, onSelect }: { row: ScanRow; selected: boolean; enabledStrategies: string[]; onSelect: () => void }) {
@@ -366,7 +484,7 @@ function PriceChart({ response }: { response: CandleResponse }) {
   const bodyWidth = Math.max(2, Math.min(7, step * 0.58));
   return <div className="chart-stack">
     <div className="chart-legend"><span><i className="legend-candle" />Candles</span><span className="ema9-key">EMA 9</span><span className="ema21-key">EMA 21</span><span className="ema50-key">EMA 50</span><span className="ema200-key">EMA 200</span>{response.interval !== "1d" && <span className="vwap-key">VWAP</span>}</div>
-    <svg className="price-svg" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${response.instrument.symbol} simulated candlestick chart`}>
+    <svg className="price-svg" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${response.instrument.symbol} ${response.simulated ? "simulated" : "Upstox live"} candlestick chart`}>
       {[0, 1, 2, 3].map((line) => <line key={line} x1="0" x2={width} y1={20 + line * 68} y2={20 + line * 68} className="chart-grid-line" />)}
       {bars.map((bar, index) => {
         const x = xAt(index);
@@ -381,12 +499,12 @@ function PriceChart({ response }: { response: CandleResponse }) {
       {ema200 && <polyline points={ema200} className="chart-line ema200-line" />}
       {response.interval !== "1d" && vwap && <polyline points={vwap} className="chart-line vwap-line" />}
     </svg>
-    <div className="subchart-label">VOLUME · synthetic units</div>
-    <svg className="volume-svg" viewBox={`0 0 ${width} 58`} aria-label="Simulated volume bars">{bars.map((bar, index) => <rect key={`${bar.timestamp}-v`} x={xAt(index) - bodyWidth / 2} y={54 - bar.volume / maxVolume * 48} width={bodyWidth} height={Math.max(1, bar.volume / maxVolume * 48)} className={bar.close >= bar.open ? "volume-up" : "volume-down"} />)}</svg>
+    <div className="subchart-label">VOLUME · {response.simulated ? "synthetic units" : "provider-reported"}</div>
+    <svg className="volume-svg" viewBox={`0 0 ${width} 58`} aria-label={`${response.simulated ? "Simulated" : "Upstox"} volume bars`}>{bars.map((bar, index) => <rect key={`${bar.timestamp}-v`} x={xAt(index) - bodyWidth / 2} y={54 - bar.volume / maxVolume * 48} width={bodyWidth} height={Math.max(1, bar.volume / maxVolume * 48)} className={bar.close >= bar.open ? "volume-up" : "volume-down"} />)}</svg>
     <div className="subchart-label">RSI 14</div>
-    <svg className="subchart-svg" viewBox={`0 0 ${width} 72`} aria-label="Simulated RSI 14 line"><line x1="0" x2={width} y1="26.5" y2="26.5" className="rsi-guide" /><line x1="0" x2={width} y1="48.5" y2="48.5" className="rsi-guide" />{rsiPoints && <polyline points={rsiPoints} className="chart-line rsi-line" />}</svg>
+    <svg className="subchart-svg" viewBox={`0 0 ${width} 72`} aria-label={`${response.simulated ? "Simulated" : "Upstox"} RSI 14 line`}><line x1="0" x2={width} y1="26.5" y2="26.5" className="rsi-guide" /><line x1="0" x2={width} y1="48.5" y2="48.5" className="rsi-guide" />{rsiPoints && <polyline points={rsiPoints} className="chart-line rsi-line" />}</svg>
     <div className="subchart-label">MACD · line and signal</div>
-    <svg className="subchart-svg macd-svg" viewBox={`0 0 ${width} 72`} aria-label="Simulated MACD line and signal"><line x1="0" x2={width} y1="35" y2="35" className="rsi-guide" />{macdLine.length > 0 && <polyline points={macdPoints(macdLine)} className="chart-line macd-line" />}{macdSignal.length > 0 && <polyline points={macdPoints(macdSignal)} className="chart-line macd-signal-line" />}</svg>
+    <svg className="subchart-svg macd-svg" viewBox={`0 0 ${width} 72`} aria-label={`${response.simulated ? "Simulated" : "Upstox"} MACD line and signal`}><line x1="0" x2={width} y1="35" y2="35" className="rsi-guide" />{macdLine.length > 0 && <polyline points={macdPoints(macdLine)} className="chart-line macd-line" />}{macdSignal.length > 0 && <polyline points={macdPoints(macdSignal)} className="chart-line macd-signal-line" />}</svg>
   </div>;
 }
 
@@ -420,7 +538,7 @@ function RiskPanel({ values, session, eligibleCount }: { values: RiskValues; ses
       <RiskInput label="Minimum reward / risk" value={values.minimumRewardRisk} onChange={values.setMinimumRewardRisk} suffix="R" />
     </div>
     <div className="risk-summary"><span>Risk budget at current capital<strong>{formatNumber(riskAmount)} units per trade</strong></span><span>Current session<strong>{session?.state ?? "not checked"}</strong></span><span>Paper eligible signals<strong>{eligibleCount}</strong></span></div>
-    <div className="risk-warning"><ShieldCheck size={15} /><span>{session?.reason ? `Fail-closed: ${session.reason}.` : "Session validation is required."} Risk checks never enable live orders; mock data cannot support live execution.</span></div>
+    <div className="risk-warning"><ShieldCheck size={15} /><span>{session?.reason ? `Fail-closed: ${session.reason}.` : "Session validation is required."} Risk checks never enable live orders.</span></div>
   </section>;
 }
 
@@ -437,10 +555,10 @@ function PaperPortfolio({ capital, setCapital, eligibleCount }: { capital: strin
 }
 
 function MonitoringPanel({ status, scan }: { status: DataStatus | null; scan: ScannerResponse | null }) {
-  return <section className="panel monitoring-panel"><div className="panel-heading"><div><span className="eyebrow">CONNECTION & QUALITY</span><h2>System monitoring</h2></div><span className="simulated-tag">SIM ADAPTER</span></div>
+  return <section className="panel monitoring-panel"><div className="panel-heading"><div><span className="eyebrow">CONNECTION & QUALITY</span><h2>System monitoring</h2></div><span className="simulated-tag">{status?.provider === "upstox" ? "UPSTOX V3" : "SIM ADAPTER"}</span></div>
     <div className="monitoring-rows">
       <MonitorRow label="Market provider" value={status?.provider ?? "checking"} detail={status?.message ?? "Provider status unavailable"} />
-      <MonitorRow label="Real market feed" value={status?.real_market_feed ?? "not configured"} detail="NIFTY / SENSEX remain unavailable" />
+      <MonitorRow label="Real market feed" value={status?.real_market_feed ?? "not configured"} detail={status?.provider === "upstox" ? "Owner-only Upstox V3 stream" : "NIFTY / SENSEX remain unavailable"} />
       <MonitorRow label="Latest scan" value={scan?.scanned_at ? formatTime(scan.scanned_at) : "not run"} detail={`${scan?.rows.length ?? 0} instruments · ${scan?.interval ?? "—"}`} />
       <MonitorRow label="Provider retries / failures" value={`${status?.retry_count ?? 0} / ${status?.failure_count ?? 0}`} detail={`Requests ${status?.request_count ?? 0}`} />
       <MonitorRow label="Trading execution" value="disabled" detail="No broker integration or order endpoint" />
@@ -481,8 +599,52 @@ function QualityPanel({ row, session }: { row?: ScanRow; session?: ScannerRespon
 function readLocalWatchlist(): Instrument[] {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null");
-    return Array.isArray(parsed) ? parsed.filter(isInstrument) : DEMO_DEFAULTS;
-  } catch { return DEMO_DEFAULTS; }
+    return personalWatchlist(Array.isArray(parsed) ? parsed.filter(isInstrument) : DEMO_DEFAULTS);
+  } catch { return personalWatchlist(DEMO_DEFAULTS); }
+}
+
+function personalWatchlist(instruments: Instrument[]): Instrument[] {
+  return UPSTOX_ENABLED ? instruments.filter((instrument) => !instrument.symbol.startsWith("DEMO-")) : instruments;
+}
+
+function mergeLivePrice(response: CandleResponse, price: number, timestamp: string, interval: string): CandleResponse {
+  const liveTime = Date.parse(timestamp);
+  if (!Number.isFinite(liveTime)) return response;
+  const candles = [...response.candles];
+  const current = candles[candles.length - 1];
+  if (current && marketBucket(current.timestamp, interval) === marketBucket(timestamp, interval)) {
+    const updated = {
+      ...current,
+      high: Math.max(current.high, price),
+      low: Math.min(current.low, price),
+      close: price,
+      complete: false,
+    };
+    candles[candles.length - 1] = updated;
+    return { ...response, candles, latest: updated, last_candle_at: updated.timestamp };
+  }
+  const liveCandle = {
+    timestamp: new Date(liveTime).toISOString(),
+    open: price,
+    high: price,
+    low: price,
+    close: price,
+    volume: 0,
+    complete: false,
+  };
+  const nextCandles = [...candles, liveCandle].slice(-260);
+  return { ...response, candles: nextCandles, latest: liveCandle, last_candle_at: liveCandle.timestamp };
+}
+
+function marketBucket(timestamp: string, interval: string): string {
+  const milliseconds = Date.parse(timestamp);
+  if (!Number.isFinite(milliseconds)) return "";
+  const indiaTime = new Date(milliseconds + 330 * 60_000);
+  const day = `${indiaTime.getUTCFullYear()}-${indiaTime.getUTCMonth()}-${indiaTime.getUTCDate()}`;
+  if (interval === "1d") return day;
+  const minute = indiaTime.getUTCHours() * 60 + indiaTime.getUTCMinutes() - 555;
+  const size = interval === "1h" ? 60 : interval === "15m" ? 15 : 5;
+  return `${day}:${Math.floor(minute / size)}`;
 }
 
 function writeLocalWatchlist(value: Instrument[]) {

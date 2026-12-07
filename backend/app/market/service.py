@@ -54,7 +54,11 @@ class MarketDataService:
             "failure_count": self.failure_count,
             "last_successful_update": self.last_success_at.isoformat() if self.last_success_at else None,
             "last_error": self.last_error,
-            "license_state": "not_configured" if self.provider.simulated else "requires_provider_review",
+            "license_state": (
+                "not_configured" if self.provider.simulated
+                else "personal_use_only" if self.provider.name == "upstox"
+                else "requires_provider_review"
+            ),
             "live_execution": "disabled",
         }
 
@@ -88,7 +92,11 @@ class MarketDataService:
             "provider": batch.provider,
             "provider_state": "simulated" if batch.simulated else "available",
             "simulated": batch.simulated,
-            "market_data_label": "SIMULATED — not an exchange quote" if batch.simulated else "Licensed source",
+            "market_data_label": (
+                "SIMULATED — not an exchange quote" if batch.simulated
+                else "Upstox market data · personal use only" if batch.provider == "upstox"
+                else "Licensed source"
+            ),
             "retrieved_at": batch.retrieved_at.isoformat(),
             "last_candle_at": latest.timestamp.isoformat() if latest else None,
             "quality": quality.to_dict(),
@@ -110,7 +118,10 @@ class MarketDataService:
     ) -> dict[str, Any]:
         selected = list(instruments)
         if not selected:
-            selected = list(DEMO_INSTRUMENTS)
+            if self.provider.simulated:
+                selected = list(DEMO_INSTRUMENTS)
+            else:
+                raise ValueError("Add an Upstox instrument to your watchlist before scanning")
         if len(selected) > MAX_SCAN_SYMBOLS:
             raise ValueError(f"At most {MAX_SCAN_SYMBOLS} instruments may be scanned per request")
 
@@ -197,6 +208,7 @@ class MarketDataService:
             "market_data_label": (
                 "SIMULATED — not exchange prices; no live execution"
                 if self.provider.simulated
+                else "Upstox personal-use market data; no live execution" if self.provider.name == "upstox"
                 else "Licensed provider data; no live execution"
             ),
             "session": session,
