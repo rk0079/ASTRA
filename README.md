@@ -7,7 +7,7 @@ ASTRA is an Indian-equity research workspace with a React/Vite dashboard and a P
 - Without Upstox configuration, the provider is **SIMULATED**. It generates synthetic candles for fictional `DEMO-*` instruments. Its values are not exchange prices.
 - When Upstox is configured, ASTRA loads candle history through its API and receives live updates through the Upstox V3 WebSocket feed. The backend checks the Supabase access token and allowlists one Supabase user ID before returning market data.
 - Upstox API data is restricted to the account owner's private use. Do not expose it to other ASTRA users or redistribute it. Live order execution remains disabled. No NSE/BSE website scraping is used.
-- Upstox access tokens expire at 3:30 AM the following day. Replace the token in the Render API service environment when it expires.
+- Use an Upstox **Analytics Token** for `UPSTOX_ACCESS_TOKEN`. It is read-only, supports the market-data and WebSocket APIs used here, is valid for one year, and does not need a static server IP. Generate it in the Analytics tab of your Upstox Developer app and store it only in the Render API service environment. A regular OAuth access token expires at 3:30 AM the following day.
 - Imported instruments are user-declared. ASTRA checks row format and duplicate symbols; it does not verify exchange membership, provider entitlements, or the declared source.
 - Strategy scores describe rule evidence. They are not probabilities of profit and do not include performance claims.
 - A provider-neutral AI analysis contract is available at `/api/v1/analysis/status` and `/api/v1/analysis/explain`. No model provider is configured; synthetic or quality-failed data is refused and no generated analysis is returned.
@@ -40,7 +40,7 @@ The dashboard API defaults to `http://127.0.0.1:8000`. Set `VITE_API_BASE_URL` i
 
 `render.yaml` defines a Render Blueprint with a static React site and a FastAPI web service. The frontend uses the Supabase URL and publishable key. The backend also needs `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `UPSTOX_ACCESS_TOKEN`, and `UPSTOX_ALLOWED_USER_ID`. The last two must be set as backend environment variables in Render; never put the Upstox token in the frontend or GitHub. Find the Supabase user ID on ASTRA's Settings page after signing in. The Blueprint wires the frontend API URL and backend CORS origin and rewrites client-side routes to `index.html`.
 
-Create a personal Upstox Developer app and generate an access token there. Add the token to the Render API service's `UPSTOX_ACCESS_TOKEN` variable. The token expires at 3:30 AM the next day, so generate and replace it again after expiry. After setting the variables, deploy the API and static-site changes from the Render Blueprint.
+Create a personal Upstox Developer app and generate an Analytics Token from its Analytics tab. Add it to the Render API service's `UPSTOX_ACCESS_TOKEN` variable. This read-only token lasts one year and covers the history and live WebSocket APIs used by ASTRA. After setting the variables, deploy the API and static-site changes from the Render Blueprint.
 
 Render's free web services can sleep after inactivity, so the first API request after idle can take longer. Free instances are intended for testing and previews, not production. For a continuously available service, select a paid plan in Render.
 
