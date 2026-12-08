@@ -4,7 +4,7 @@
 
 The central decision API combines the selected instrument, candle validation, Upstox fundamentals coverage, and existing rule evidence. It returns a typed response containing the verdict, evidence, missing checks, source references, data-quality state, timeframe, and model version.
 
-The current verdict is deliberately `INSUFFICIENT DATA` whenever any required evidence or a validated scoring input is missing. ASTRA now automatically requests market-wide FII and DII cash-flow history and, where Upstox returns it, the selected stock's current-month option chain. These values are shown as evidence only; market-wide flows are not stock-specific, and option open interest is not a standalone signal. Stock-specific delivery evidence; market breadth and sector/macro alignment; audit, governance, promoter pledge, and business-quality checks; and a combined model validated out of sample remain unavailable. The service therefore returns no overall decision score, price targets, stop loss, risk/reward, or forecast probabilities. A technical rule score is evidence of a rule match, not a probability of profit and not the central decision score.
+The current verdict is deliberately `INSUFFICIENT DATA` whenever any required evidence or a validated scoring input is missing. The response includes a plain-language `suggested_action`; while blocked, it instructs the user to wait for required evidence and does not produce trade levels. ASTRA now automatically requests market-wide FII and DII cash-flow history and, where Upstox returns it, the selected stock's current-month option chain. These values are shown as evidence only; market-wide flows are not stock-specific, and option open interest is not a standalone signal. Stock-specific delivery evidence; market breadth and sector/macro alignment; audit, governance, promoter pledge, and business-quality checks; and a combined model validated out of sample remain unavailable. The service therefore returns no overall decision score, price targets, stop loss, risk/reward, or forecast probabilities. A technical rule score is evidence of a rule match, not a probability of profit and not the central decision score.
 
 ## Score calculation status
 
@@ -21,7 +21,7 @@ No central score weights or thresholds are active. ASTRA does not assign neutral
 
 ## Response and audit fields
 
-`POST /api/v1/decision/analyze` returns symbol, company, exchange, timeframe, verdict, nullable score, five score components, simple explanation, positive and negative evidence, missing evidence, optional action levels, optional forecast probabilities, data-quality details, source links/timestamps, analysis timestamp, model version, and validation status. The model includes no order-placement capability; live execution remains disabled.
+`POST /api/v1/decision/analyze` returns symbol, company, exchange, timeframe, verdict, nullable score, five score components, simple explanation, suggested action, positive and negative evidence, missing evidence, optional action levels, optional forecast probabilities, data-quality details, source links/timestamps, analysis timestamp, model version, and validation status. The model includes no order-placement capability; live execution remains disabled.
 
 ## Supabase persistence
 
@@ -30,4 +30,3 @@ The current application reuses the existing RLS-protected `user_preferences` tab
 ## Known data limits
 
 Upstox's structured fundamentals endpoints supply company financial statements, ratios, shareholding, corporate actions, company profiles, and competitor profiles. Its market-information endpoints also supply broad FII/DII activity and option-chain open interest. They do not include every official filing, auditor opinion, related-party forensic check, promoter pledge, customer concentration, delivery history, or management-quality assessment required by ASTRA's review checklist. The system must keep the decision blocked until those sources are connected and reviewed under their licensing terms.
-

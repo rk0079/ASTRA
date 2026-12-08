@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, BookmarkPlus, ChevronRight, Clock3, RefreshCw, Search, ShieldCheck, Star } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { analyzeStockDecision, getMarketOverview, searchUpstoxInstruments, type Instrument, type InvestmentTimeframe, type MarketOverview, type StockDecision } from "../../api";
 import { supabase } from "../../lib/supabase";
 import "./decision.css";
@@ -23,6 +23,10 @@ const DIMENSION_LABELS: Record<string, { title: string; simple: string }> = {
 };
 
 export function DecisionWorkspace() {
+  const navigate = useNavigate();
+  const { exchange: routeExchange, symbol: routeSymbol } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const isDecisionPage = Boolean(routeExchange && routeSymbol);
   const [storedWatchlist, setWatchlist] = useState<Instrument[]>(readWatchlist);
   const [recent, setRecent] = useState<Instrument[]>(readRecent);
   const [savedDecisions, setSavedDecisions] = useState<Record<string, StockDecision>>(readDecisionCache);
@@ -32,14 +36,51 @@ export function DecisionWorkspace() {
   const [results, setResults] = useState<Instrument[]>([]);
   const [searchBusy, setSearchBusy] = useState(false);
   const [searchError, setSearchError] = useState("");
+  const [routeError, setRouteError] = useState("");
+  const [routeLoading, setRouteLoading] = useState(false);
   const [selected, setSelected] = useState<Instrument | null>(null);
-  const [timeframe, setTimeframe] = useState<InvestmentTimeframe>("swing");
+  const [timeframe, setTimeframe] = useState<InvestmentTimeframe>(() => parseTimeframe(searchParams.get("timeframe")) ?? "swing");
   const [decision, setDecision] = useState<StockDecision | null>(null);
   const [analysisBusy, setAnalysisBusy] = useState(false);
   const [analysisError, setAnalysisError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
 
   const watchlist = useMemo(() => storedWatchlist.filter((item) => !item.symbol.startsWith("DEMO-")), [storedWatchlist]);
+
+  useEffect(() => {
+    const requestedTimeframe = parseTimeframe(searchParams.get("timeframe"));
+    if (requestedTimeframe && requestedTimeframe !== timeframe) setTimeframe(requestedTimeframe);
+  }, [searchParams, timeframe]);
+
+  useEffect(() => {
+    if (!routeExchange || !routeSymbol) {
+      setRouteError("");
+      setRouteLoading(false);
+      setSelected(null);
+      return;
+    }
+    const matchesRoute = (item: Instrument) => item.exchange.toUpperCase() === routeExchange.toUpperCase() && item.symbol.toUpperCase() === routeSymbol.toUpperCase();
+    const cached = [...readRecent(), ...readWatchlist()].find(matchesRoute);
+    if (cached) {
+      setSelected(cached);
+      setRouteError("");
+      setRouteLoading(false);
+      return;
+    }
+    let alive = true;
+    setSelected(null);
+    setRouteLoading(true);
+    setRouteError("");
+    searchUpstoxInstruments(routeSymbol, routeExchange).then((response) => {
+      if (!alive) return;
+      const instrument = response.instruments.find(matchesRoute);
+      if (instrument) setSelected(instrument);
+      else setRouteError(`ASTRA could not find ${routeExchange}:${routeSymbol} in the current instrument list.`);
+    }).catch((reason: unknown) => {
+      if (alive) setRouteError(reason instanceof Error ? reason.message : "ASTRA could not load this stock review.");
+    }).finally(() => alive && setRouteLoading(false));
+    return () => { alive = false; };
+  }, [routeExchange, routeSymbol]);
 
   useEffect(() => {
     let alive = true;
@@ -121,6 +162,7 @@ export function DecisionWorkspace() {
 
   function chooseInstrument(instrument: Instrument) {
     setSelected(instrument);
+    setRouteError("");
     setQuery("");
     setResults([]);
     setSearchError("");
@@ -128,6 +170,18 @@ export function DecisionWorkspace() {
     setRecent(next);
     writeJson(RECENT_KEY, next);
     void savePreference("search_history.v1", next);
+    const params = new URLSearchParams(searchParams);
+    params.set("timeframe", timeframe);
+    navigate(`/stock/${encodeURIComponent(instrument.exchange)}/${encodeURIComponent(instrument.symbol)}?${params.toString()}`);
+  }
+
+  function chooseTimeframe(value: InvestmentTimeframe) {
+    setTimeframe(value);
+    if (isDecisionPage) {
+      const params = new URLSearchParams(searchParams);
+      params.set("timeframe", value);
+      setSearchParams(params, { replace: true });
+    }
   }
 
   async function addToWatchlist(instrument: Instrument) {
@@ -151,8 +205,8 @@ export function DecisionWorkspace() {
   const isSaved = Boolean(selected && watchlist.some((item) => instrumentId(item) === instrumentId(selected)));
 
   return <div className="decision-home">
-    <section className="decision-welcome">
-      <div className="decision-welcome-copy"><span className="eyebrow">ASTRA · STOCK DECISIONS</span><h1>Make your next stock decision with clarity.</h1><p>Search a company. ASTRA checks the available evidence and explains what it can—and cannot—conclude.</p></div>
+    <section className={"decision-welcome" + (isDecisionPage ? " compact" : "")}>
+      <div className="decision-welcome-copy"><span className="eyebrow">ASTRA · STOCK DECISIONS</span><h1>{isDecisionPage ? "Your stock decision" : "Make your next stock decision with clarity."}</h1><p>{isDecisionPage ? "A plain-language summary of the verified evidence, risks and open checks." : "Search a company. ASTRA checks the available evidence and explains what it can—and cannot—conclude."}</p></div>
       <div className="decision-trust-note"><ShieldCheck size={17} /><span>Research only<br /><strong>No orders are placed</strong></span></div>
     </section>
 
@@ -165,19 +219,21 @@ export function DecisionWorkspace() {
       {searchError && <p className="decision-inline-error" role="alert"><AlertTriangle size={14} />{searchError}{/401|sign in/i.test(searchError) && <> <Link to="/settings">Sign in</Link></>}</p>}
       {results.length > 0 && <div className="decision-suggestions" role="listbox" aria-label="Stock suggestions">{results.map((item) => <button key={instrumentId(item)} role="option" aria-selected="false" onClick={() => chooseInstrument(item)}><span><strong>{item.symbol}</strong><small>{item.name}</small></span><em>{item.exchange} · {item.isin ? "Equity" : "Instrument"}</em><ChevronRight size={15} /></button>)}</div>}
       {query.trim().length >= 2 && !searchBusy && !searchError && results.length === 0 && <p className="decision-search-empty">No matching instruments. Try a company name or exchange symbol.</p>}
-      <div className="decision-timeframes" role="group" aria-label="Investment timeframe">{TIMEFRAMES.map((item) => <button key={item.value} type="button" className={timeframe === item.value ? "selected" : ""} aria-pressed={timeframe === item.value} onClick={() => setTimeframe(item.value)}><strong>{item.label}</strong><small>{item.detail}</small></button>)}</div>
+      <div className="decision-timeframes" role="group" aria-label="Investment timeframe">{TIMEFRAMES.map((item) => <button key={item.value} type="button" className={timeframe === item.value ? "selected" : ""} aria-pressed={timeframe === item.value} onClick={() => chooseTimeframe(item.value)}><strong>{item.label}</strong><small>{item.detail}</small></button>)}</div>
     </section>
 
     {selected ? <>
-      <section className="decision-context-bar"><div><span className="decision-context-symbol">{selected.symbol}</span><span>{selected.name}</span><span className="decision-exchange-pill">{selected.exchange}</span><span className="decision-separator">·</span><span>{activeTimeframe.label}</span></div><div className="decision-context-actions"><button className="decision-action-button" onClick={() => void addToWatchlist(selected)} disabled={isSaved}>{isSaved ? <Star size={15} fill="currentColor" /> : <BookmarkPlus size={15} />}{isSaved ? "In watchlist" : "Add to watchlist"}</button><button className="decision-action-button" onClick={() => setRefreshKey((value) => value + 1)} disabled={analysisBusy}><RefreshCw size={14} className={analysisBusy ? "spin-icon" : ""} />Recheck</button></div></section>
+      <section className="decision-context-bar"><div><button className="decision-back-button" onClick={() => navigate("/")}>← All stocks</button><span className="decision-separator">·</span><span className="decision-context-symbol">{selected.symbol}</span><span>{selected.name}</span><span className="decision-exchange-pill">{selected.exchange}</span><span className="decision-separator">·</span><span>{activeTimeframe.label}</span></div><div className="decision-context-actions"><button className="decision-action-button" onClick={() => void addToWatchlist(selected)} disabled={isSaved}>{isSaved ? <Star size={15} fill="currentColor" /> : <BookmarkPlus size={15} />}{isSaved ? "In watchlist" : "Add to watchlist"}</button><button className="decision-action-button" onClick={() => setRefreshKey((value) => value + 1)} disabled={analysisBusy}><RefreshCw size={14} className={analysisBusy ? "spin-icon" : ""} />Recheck</button></div></section>
       {analysisError && <div className="decision-inline-error decision-request-error" role="alert"><AlertTriangle size={14} />{analysisError}</div>}
       <section className="decision-result-grid">
         <article className="decision-verdict-card">
           <div className="decision-card-overline"><span>ASTRA ASSESSMENT</span><span className="decision-verdict-state">{analysisBusy ? "REVIEWING EVIDENCE" : decision?.validation_status === "blocked" ? "EVIDENCE GATE ACTIVE" : decision?.validation_status ?? "READY"}</span></div>
           {analysisBusy ? <div className="decision-loading"><span className="decision-loading-dot" />Checking timestamped market and company evidence…</div> : decision ? <>
-            <div className="decision-verdict-layout"><div><h2 className="decision-verdict-text insufficient">{decision.verdict}</h2><p className="decision-explanation">{decision.explanation}</p></div><div className="decision-score-meter" aria-label={decision.decision_score === null ? "Decision score unavailable" : `Decision score ${decision.decision_score} out of 100`}><span>{decision.decision_score ?? "—"}</span><small>{decision.decision_score === null ? "NOT SCORED" : "DECISION SCORE"}</small></div></div>
+            <div className="decision-verdict-layout"><div><h2 className="decision-verdict-text insufficient">{decision.verdict}</h2><p className="decision-explanation">{decision.explanation}</p></div><div className="decision-score-meter" aria-label={decision.decision_score === null ? "Decision score unavailable" : `Decision score ${decision.decision_score} out of 100`}><span>{decision.decision_score ?? "—"}</span><small>{decision.decision_score === null ? "NOT SCORED" : "DECISION SCORE"}<i className="decision-score-track"><i style={{ width: decision.decision_score === null ? "0%" : `${decision.decision_score}%` }} /></i></small></div></div>
             <div className="decision-price-row"><div><small>{decision.data_quality.simulated ? "Simulated price" : "Latest traded price"}</small><strong>{decision.latest_price === null ? "Unavailable" : formatINR(decision.latest_price)}</strong></div><div className={changeClass(decision.daily_change_percent)}><small>Latest daily move</small><strong>{formatPercent(decision.daily_change_percent)}</strong></div><div><small>Market data time</small><strong>{formatTime(decision.market_data_as_of)}</strong></div><div><small>Data source</small><strong>{decision.data_quality.simulated ? "Simulated" : decision.data_quality.provider}</strong></div></div>
-            <div className="decision-gate-note"><AlertTriangle size={15} /><span><strong>No Buy/Sell recommendation yet.</strong> {decision.missing_evidence.length} required evidence checks or validation gates are still open.</span></div>
+            <div className="decision-gate-note"><AlertTriangle size={15} /><span><strong>Suggested next step:</strong> {decision.suggested_action}</span></div>
+            <div className="decision-quick-evidence"><div><strong>Supporting evidence</strong>{decision.positive_factors.slice(0, 2).length ? <ul>{decision.positive_factors.slice(0, 2).map((factor, index) => <li key={index}>{factor}</li>)}</ul> : <p>No verified positive factors are available yet.</p>}</div><div><strong>Main risks</strong>{decision.negative_factors.slice(0, 1).length ? <ul>{decision.negative_factors.slice(0, 1).map((factor, index) => <li key={index}>{factor}</li>)}</ul> : <p>{decision.missing_evidence[0] ?? "No risk checks are currently recorded."}</p>}</div></div>
+            {decision.invalidation_conditions[0] && <p className="decision-change-condition"><strong>Reassess when:</strong> {decision.invalidation_conditions[0]}</p>}
           </> : <div className="decision-loading">Choose a stock to start a review.</div>}
         </article>
         <article className="decision-score-card"><div className="decision-card-heading"><div><span className="eyebrow">WHAT ASTRA CHECKS</span><h2>Decision factors</h2></div><Activity size={17} /></div><div className="decision-dimensions">{decision ? Object.entries(decision.score_components).map(([key, component]) => {
@@ -188,11 +244,11 @@ export function DecisionWorkspace() {
 
       {decision && <section className="decision-explain-grid">
         <article className="decision-explain-card"><span className="eyebrow">WHY ASTRA SAYS THIS</span><h2>What the evidence shows</h2><div className="decision-factor-columns"><div><h3><ArrowUpRight size={15} />Positive evidence</h3>{decision.positive_factors.length ? <ul>{decision.positive_factors.map((factor, index) => <li key={index}>{factor}</li>)}</ul> : <p>No verified positive factor is available yet.</p>}</div><div><h3><ArrowDownRight size={15} />Risks and negatives</h3>{decision.negative_factors.length ? <ul>{decision.negative_factors.map((factor, index) => <li key={index}>{factor}</li>)}</ul> : <p>No verified negative factor is available yet.</p>}</div></div></article>
-        <article className="decision-explain-card decision-action-plan"><span className="eyebrow">NEXT STEP</span><h2>Wait for complete evidence</h2><p>ASTRA has not produced an entry, target, stop-loss or holding plan because the decision is blocked. No order has been submitted.</p><div className="decision-quality-line"><Clock3 size={14} />{decision.data_quality.state === "available" ? "Market series passed basic freshness and quality checks." : "Market data is incomplete, simulated, stale or failed a quality check."}</div></article>
+        <article className="decision-explain-card decision-action-plan"><span className="eyebrow">DECISION QUALITY</span><h2>{decision.missing_evidence.length ? `${decision.missing_evidence.length} checks still open` : "Evidence review"}</h2><p>Entry, target and stop levels appear only when ASTRA has enough validated evidence to support them. No order is submitted.</p><div className="decision-quality-line"><Clock3 size={14} />{decision.data_quality.state === "available" ? "Market series passed basic freshness and quality checks." : "Market data is incomplete, simulated, stale or failed a quality check."}</div></article>
       </section>}
 
       {decision && <details className="decision-evidence-details"><summary><span>See missing checks and source details</span><ChevronRight size={16} /></summary><div className="decision-evidence-content"><div><h3>Required evidence still missing</h3>{decision.missing_evidence.length ? <ul>{decision.missing_evidence.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>No missing evidence is currently recorded.</p>}</div><div><h3>Data sources</h3>{decision.data_sources.map((source, index) => <div className="decision-source-row" key={`${source.name}-${index}`}><strong>{source.name}</strong><span>{formatTime(source.as_of)}</span>{source.reference && <a href={source.reference} target="_blank" rel="noreferrer">Source docs</a>}</div>)}<p className="decision-quality-caption">Data quality: {decision.data_quality.state}. {decision.data_quality.reasons.join(" ") || "No quality warnings."}</p><p className="decision-quality-caption">Model {decision.model_version} · {formatTime(decision.analysis_timestamp)} · {decision.validation_status}</p></div><div><h3>What could change the assessment</h3><ul>{decision.invalidation_conditions.map((item, index) => <li key={index}>{item}</li>)}</ul></div></div></details>}
-    </> : <>
+    </> : isDecisionPage ? <section className="decision-route-state" role={routeError ? "alert" : "status"}>{routeLoading ? <><span className="decision-loading-dot" />Loading this stock's decision…</> : <><AlertTriangle size={16} />{routeError || "Stock review unavailable."}<button className="decision-action-button" onClick={() => navigate("/")}>Back to search</button></>}</section> : <>
       <section className="decision-market-overview"><div className="decision-section-heading"><div><span className="eyebrow">MARKET OVERVIEW</span><h2>Today at a glance</h2></div><span>{overview?.provider_state === "available" ? "Upstox connected" : overview?.provider_state === "degraded" ? "Some quotes unavailable" : "Quotes unavailable"}</span></div><div className="decision-index-grid">{(overview?.indices ?? [{ name: "NIFTY 50", price: null, change_percent: null, state: "unavailable" as const }, { name: "SENSEX", price: null, change_percent: null, state: "unavailable" as const }, { name: "BANK NIFTY", price: null, change_percent: null, state: "unavailable" as const }, { name: "INDIA VIX", price: null, change_percent: null, state: "unavailable" as const }]).map((index) => <article key={index.name}><small>{index.name}</small><strong>{index.price === null ? "—" : formatINR(index.price)}</strong><span className={changeClass(index.change_percent)}>{formatPercent(index.change_percent)}</span><em>{index.state === "available" ? "LAST TRADED" : "QUOTE UNAVAILABLE"}</em></article>)}</div><div className="decision-market-meta"><span>Market session: <strong>{overview?.market_session?.state ?? "unknown"}</strong></span><span>Quote retrieval: <strong>{formatTime(overview?.as_of ?? null)}</strong></span><span>Breadth: <strong>unavailable</strong></span></div><p className="decision-market-note">These are last traded values, not a live streaming quote; Upstox's LTP response does not include the exchange trade timestamp. Market breadth is not connected, and the exchange holiday calendar is unverified.</p></section>
       <section className="decision-lists-grid"><article className="decision-list-card"><div className="decision-section-heading"><div><span className="eyebrow">YOUR STOCKS</span><h2>Watchlist</h2></div><Star size={16} /></div>{watchlist.length ? <div className="decision-stock-list">{watchlist.slice(0, 8).map((item) => <button key={instrumentId(item)} onClick={() => chooseInstrument(item)}><span><strong>{item.symbol}</strong><small>{item.name}</small></span><span className="decision-watch-verdict">{savedDecisions[instrumentId(item)]?.verdict ?? "Review stock"}</span><ChevronRight size={14} /></button>)}</div> : <div className="decision-list-empty">Search a stock above and add it to your watchlist. ASTRA will keep the latest verdict here.</div>}</article><article className="decision-list-card"><div className="decision-section-heading"><div><span className="eyebrow">ON THIS DEVICE</span><h2>Recently analysed</h2></div><Clock3 size={16} /></div>{recent.length ? <div className="decision-stock-list">{recent.map((item) => <button key={instrumentId(item)} onClick={() => chooseInstrument(item)}><span><strong>{item.symbol}</strong><small>{item.name}</small></span><span className="decision-watch-verdict">{savedDecisions[instrumentId(item)]?.verdict ?? "Review again"}</span><ChevronRight size={14} /></button>)}</div> : <div className="decision-list-empty">Your recent stock reviews will appear here.</div>}</article></section>
     </>}
@@ -217,6 +273,7 @@ async function savePreference(key: string, value: unknown) {
 
 function instrumentId(value: Instrument) { return value.isin ?? value.provider_symbol ?? `${value.exchange}:${value.symbol}`; }
 function isInstrument(value: unknown): value is Instrument { return !!value && typeof value === "object" && typeof (value as Instrument).symbol === "string" && typeof (value as Instrument).name === "string"; }
+function parseTimeframe(value: string | null): InvestmentTimeframe | null { return TIMEFRAMES.some((item) => item.value === value) ? value as InvestmentTimeframe : null; }
 function readJson<T>(key: string, fallback: T): T { try { const value: unknown = JSON.parse(localStorage.getItem(key) ?? "null"); return value === null ? fallback : value as T; } catch { return fallback; } }
 function readWatchlist() { const value = readJson<unknown>(WATCHLIST_KEY, []); return Array.isArray(value) ? value.filter(isInstrument) : []; }
 function readRecent() { const value = readJson<unknown>(RECENT_KEY, []); return Array.isArray(value) ? value.filter(isInstrument) : []; }
@@ -226,4 +283,3 @@ function formatINR(value: number) { return new Intl.NumberFormat("en-IN", { styl
 function formatPercent(value: number | null) { return value === null ? "Unavailable" : `${value > 0 ? "+" : ""}${value.toFixed(2)}%`; }
 function changeClass(value: number | null) { return value === null ? "" : value > 0 ? "decision-positive" : value < 0 ? "decision-negative" : ""; }
 function formatTime(value: string | null) { if (!value) return "Unavailable"; const date = new Date(value); return Number.isNaN(date.getTime()) ? "Unavailable" : date.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }); }
-

@@ -168,6 +168,7 @@ export interface StockDecision {
   decision_score: number | null;
   score_components: Record<string, DecisionScoreComponent>;
   explanation: string;
+  suggested_action: string;
   positive_factors: string[];
   negative_factors: string[];
   missing_evidence: string[];

@@ -58,6 +58,7 @@ class DecisionResponse(BaseModel):
     decision_score: int | None = Field(default=None, ge=0, le=100)
     score_components: dict[str, ScoreComponent]
     explanation: str
+    suggested_action: str
     positive_factors: list[str]
     negative_factors: list[str]
     missing_evidence: list[str]
@@ -218,6 +219,10 @@ def build_decision(
         decision_score=None,
         score_components=components,
         explanation=explanation,
+        suggested_action=(
+            "Wait for the required market, company, and risk evidence to be verified. "
+            "ASTRA has not issued a Buy or Sell signal, and no trade levels are supported."
+        ),
         positive_factors=positive,
         negative_factors=negative,
         missing_evidence=missing,
@@ -245,4 +250,3 @@ def build_decision(
         model_version="astra-decision-v1",
         validation_status=status,
     )
-

@@ -96,7 +96,7 @@ function App() {
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const title = useMemo(() => navItems.find((item) => item.path === location.pathname)?.label ?? "Dashboard", [location.pathname]);
+  const title = useMemo(() => location.pathname.startsWith("/stock/") ? "Stock decision" : navItems.find((item) => item.path === location.pathname)?.label ?? "Dashboard", [location.pathname]);
 
   useEffect(() => {
     let active = true;
@@ -179,6 +179,7 @@ function App() {
 
         <Routes>
           <Route path="/" element={<DecisionWorkspace />} />
+          <Route path="/stock/:exchange/:symbol" element={<DecisionWorkspace />} />
           <Route path="/fundamentals" element={<FundamentalsWorkspace />} />
           <Route path="/settings" element={<SettingsPage userEmail={userEmail} userId={userId} onSignOut={signOut} />} />
           {navItems.filter((item) => item.path !== "/" && item.path !== "/settings" && item.path !== "/fundamentals").map((item) => (

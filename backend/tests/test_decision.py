@@ -41,6 +41,7 @@ class CentralDecisionTests(unittest.TestCase):
     def test_missing_required_evidence_blocks_verdict_and_trade_plan(self):
         result = build_decision(self.instrument, "swing", self.row, self.partial_report)
         self.assertEqual(result.verdict, "INSUFFICIENT DATA")
+        self.assertIn("Wait for the required", result.suggested_action)
         self.assertIsNone(result.decision_score)
         self.assertIsNone(result.entry_zone)
         self.assertIsNone(result.targets)
@@ -144,4 +145,3 @@ class UpstoxIndexQuoteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
