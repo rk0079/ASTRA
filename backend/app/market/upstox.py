@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime, timedelta, timezone
+import copy
+import hashlib
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, quote
@@ -17,6 +22,8 @@ from app.market.provider import MARKET_TIMEZONE, SUPPORTED_INTERVALS
 UPSTOX_API = "https://api.upstox.com"
 ALLOWED_SEGMENTS = {"NSE_EQ", "BSE_EQ", "NSE_INDEX", "BSE_INDEX"}
 INSTRUMENT_KEY_RE = re.compile(r"^(?:NSE|BSE)_(?:EQ|INDEX)\|[A-Za-z0-9 .&_-]{1,80}$")
+_MARKET_ACTIVITY_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_MARKET_ACTIVITY_CACHE_LOCK = threading.Lock()
 INTERVAL_PATHS = {
     "1d": ("days", "1", 390),
     "1h": ("hours", "1", 60),
@@ -160,6 +167,162 @@ def fetch_upstox_ltp_quotes(access_token: str, instrument_keys: list[str]) -> di
     return quotes
 
 
+def fetch_upstox_market_activity(access_token: str, instrument_key: str) -> dict[str, Any]:
+    """Fetch documented Upstox FII/DII cash flows and, when listed, an option-chain snapshot."""
+    if not instrument_key or not INSTRUMENT_KEY_RE.fullmatch(instrument_key):
+        raise ValueError("Select an NSE or BSE instrument from Upstox search first")
+
+    cache_key = (hashlib.sha256(access_token.encode("utf-8")).hexdigest()[:20], instrument_key)
+    now_monotonic = time.monotonic()
+    with _MARKET_ACTIVITY_CACHE_LOCK:
+        cached = _MARKET_ACTIVITY_CACHE.get(cache_key)
+        if cached and now_monotonic - cached[0] < 300:
+            return copy.deepcopy(cached[1])
+
+    retrieved_at = datetime.now(timezone.utc)
+    from_date = (datetime.now(MARKET_TIMEZONE).date() - timedelta(days=45)).isoformat()
+    data: dict[str, Any] = {
+        "provider": "Upstox Market Information API",
+        "retrieved_at": retrieved_at.isoformat(),
+        "state": "unavailable",
+        "evidence": [],
+        "missing_data": [],
+        "fii": None,
+        "dii": None,
+        "options": None,
+        "sources": [],
+    }
+
+    fii_query = urlencode([
+        ("data_type", "NSE_EQ|CASH"),
+        ("data_type", "NSE_FO|STOCK_FUTURES"),
+        ("data_type", "NSE_FO|INDEX_FUTURES"),
+        ("interval", "1D"),
+        ("from", from_date),
+    ])
+    dii_query = urlencode({"data_type": "NSE_EQ|CASH", "interval": "1D", "from": from_date})
+    option_query = urlencode({"instrument_key": instrument_key, "expiry_date": "current_month"})
+    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="astra-upstox-context") as pool:
+        requests = {
+            "fii": pool.submit(_upstox_get, access_token, f"/v2/market/fii?{fii_query}"),
+            "dii": pool.submit(_upstox_get, access_token, f"/v2/market/dii?{dii_query}"),
+            "options": pool.submit(_upstox_get, access_token, f"/v2/option/chain?{option_query}"),
+        }
+        for key, label in (("fii", "FII"), ("dii", "DII")):
+            try:
+                payload = requests[key].result()
+                records = payload.get("data", {}).get("NSE_EQ|CASH", []) if isinstance(payload.get("data"), dict) else []
+                summary = _summarize_institutional_flow(records)
+                if summary:
+                    data[key] = summary
+                    data["evidence"].append(_flow_explanation(label, summary))
+                else:
+                    data["missing_data"].append(f"Recent {label} cash-flow records were not returned.")
+            except UpstoxAPIError:
+                data["missing_data"].append(f"Upstox {label} cash-flow data could not be retrieved.")
+        try:
+            chain_payload = requests["options"].result()
+            chain = chain_payload.get("data", [])
+            first_expiry = next((str(row.get("expiry")) for row in chain if isinstance(row, dict) and row.get("expiry")), "current month") if isinstance(chain, list) else "current month"
+            options = _summarize_option_chain(chain, first_expiry)
+            if options:
+                data["options"] = options
+                data["evidence"].append(_option_chain_explanation(options))
+            else:
+                data["missing_data"].append("Upstox returned no usable option-chain open interest for the current month.")
+        except UpstoxAPIError:
+            data["missing_data"].append("Option-chain data is unavailable for this instrument or Upstox request.")
+
+    data["sources"].extend([
+        "https://upstox.com/developer/api-documentation/get-fii-data/",
+        "https://upstox.com/developer/api-documentation/get-dii-data/",
+        "https://upstox.com/developer/api-documentation/get-pc-option-chain/",
+    ])
+
+    available = sum(data[key] is not None for key in ("fii", "dii", "options"))
+    data["state"] = "available" if available == 3 else "partial" if available else "unavailable"
+    with _MARKET_ACTIVITY_CACHE_LOCK:
+        expired = [key for key, value in _MARKET_ACTIVITY_CACHE.items() if time.monotonic() - value[0] >= 300]
+        for key in expired:
+            _MARKET_ACTIVITY_CACHE.pop(key, None)
+        _MARKET_ACTIVITY_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(data))
+    return data
+
+
+def _summarize_institutional_flow(records: Any) -> dict[str, Any] | None:
+    if not isinstance(records, list):
+        return None
+    valid = []
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        stamp = _finite_number(item.get("time_stamp"))
+        buy = _finite_number(item.get("buy_amount"))
+        sell = _finite_number(item.get("sell_amount"))
+        if stamp is None or buy is None or sell is None:
+            continue
+        valid.append((int(stamp), buy - sell))
+    if not valid:
+        return None
+    valid.sort(key=lambda item: item[0])
+    recent = valid[-5:]
+    return {
+        "latest_net_inr": round(recent[-1][1], 2),
+        "recent_five_session_net_inr": round(sum(value for _, value in recent), 2),
+        "latest_timestamp": _millis_to_iso(recent[-1][0]),
+        "sessions": len(recent),
+    }
+
+
+def _flow_explanation(label: str, summary: dict[str, Any]) -> str:
+    net = summary["latest_net_inr"]
+    direction = "net buying" if net > 0 else "net selling" if net < 0 else "flat net flow"
+    crores = abs(net) / 10_000_000
+    day = str(summary.get("latest_timestamp", ""))[:10] or "date unavailable"
+    return f"Market-wide {label} cash flow showed {direction} of ₹{crores:.2f} crore on {day}; it is not stock-specific."
+
+
+def _summarize_option_chain(chain: Any, expiry: str) -> dict[str, Any] | None:
+    if not isinstance(chain, list) or not chain:
+        return None
+    calls = puts = previous_calls = previous_puts = 0.0
+    strikes = 0
+    spot = None
+    for row in chain:
+        if not isinstance(row, dict):
+            continue
+        call = row.get("call_options", {}).get("market_data", {}) if isinstance(row.get("call_options"), dict) else {}
+        put = row.get("put_options", {}).get("market_data", {}) if isinstance(row.get("put_options"), dict) else {}
+        call_oi = _finite_number(call.get("oi"))
+        put_oi = _finite_number(put.get("oi"))
+        if call_oi is None and put_oi is None:
+            continue
+        calls += call_oi or 0.0
+        puts += put_oi or 0.0
+        previous_calls += _finite_number(call.get("prev_oi")) or 0.0
+        previous_puts += _finite_number(put.get("prev_oi")) or 0.0
+        spot = spot or _finite_number(row.get("underlying_spot_price"))
+        strikes += 1
+    if strikes == 0:
+        return None
+    return {
+        "expiry": expiry,
+        "strike_count": strikes,
+        "total_call_oi": int(calls),
+        "total_put_oi": int(puts),
+        "total_call_oi_change": int(calls - previous_calls),
+        "total_put_oi_change": int(puts - previous_puts),
+        "put_call_oi_ratio": round(puts / calls, 4) if calls > 0 else None,
+        "spot_price": spot,
+    }
+
+
+def _option_chain_explanation(summary: dict[str, Any]) -> str:
+    ratio = summary.get("put_call_oi_ratio")
+    ratio_text = f"put/call open-interest ratio {ratio:.2f}" if isinstance(ratio, (int, float)) else "put/call ratio unavailable"
+    return f"Nearest options expiry {summary['expiry']} has {summary['strike_count']} strikes and {ratio_text}; options data is context, not a standalone stock signal."
+
+
 def extract_live_update(message: Any, instrument_key: str) -> dict[str, Any] | None:
     """Reduce an SDK feed message to one instrument's current price and OHLC bars."""
     if not isinstance(message, dict):
@@ -292,3 +455,4 @@ def _finite_number(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if number == number and abs(number) != float("inf") else None
+

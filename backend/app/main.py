@@ -19,7 +19,7 @@ from app.market.fundamentals import analyze_fundamentals
 from app.market.fundamentals_provider import fetch_upstox_fundamentals
 from app.market.service import DEMO_INSTRUMENTS, MarketDataService, normalize_instrument
 from app.market.strategies import STRATEGY_CATALOG
-from app.market.upstox import INSTRUMENT_KEY_RE, UpstoxAPIError, UpstoxMarketDataProvider, extract_live_update, fetch_upstox_ltp_quotes, search_upstox_instruments
+from app.market.upstox import INSTRUMENT_KEY_RE, UpstoxAPIError, UpstoxMarketDataProvider, extract_live_update, fetch_upstox_ltp_quotes, fetch_upstox_market_activity, search_upstox_instruments
 from app.settings import Settings
 
 settings = Settings.from_environment()
@@ -358,7 +358,17 @@ async def analyze_stock_decision(
         except (ValueError, RuntimeError):
             row["daily_change_percent"] = None
         report = reports.get((instrument.symbol.upper(), instrument.exchange.upper()))
-        return build_decision(instrument.to_dict(), request.timeframe, row, report)
+        market_activity = None
+        if settings.upstox_configured and instrument.provider_symbol:
+            try:
+                market_activity = await asyncio.to_thread(
+                    fetch_upstox_market_activity,
+                    settings.upstox_access_token,
+                    instrument.provider_symbol,
+                )
+            except (ValueError, RuntimeError):
+                logger.warning("automatic institutional/options lookup failed symbol=%s", instrument.symbol)
+        return build_decision(instrument.to_dict(), request.timeframe, row, report, market_activity)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except RuntimeError as error:
@@ -559,4 +569,5 @@ def explain_research_context(request: AnalysisRequest) -> dict:
         data_timestamp=request.data_timestamp,
         evidence=tuple(request.evidence),
     ))
+
 

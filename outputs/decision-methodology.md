@@ -4,7 +4,7 @@
 
 The central decision API combines the selected instrument, candle validation, Upstox fundamentals coverage, and existing rule evidence. It returns a typed response containing the verdict, evidence, missing checks, source references, data-quality state, timeframe, and model version.
 
-The current verdict is deliberately `INSUFFICIENT DATA` whenever any required evidence or a validated scoring input is missing. The following are not currently available as complete, licensed, timestamped inputs: market breadth and sector/macro alignment; institutional flows and delivery evidence; all audit, governance, pledge, and business-quality checks; and a combined model validated out of sample. The service therefore returns no overall decision score, price targets, stop loss, risk/reward, or forecast probabilities. A technical rule score is evidence of a rule match, not a probability of profit and not the central decision score.
+The current verdict is deliberately `INSUFFICIENT DATA` whenever any required evidence or a validated scoring input is missing. ASTRA now automatically requests market-wide FII and DII cash-flow history and, where Upstox returns it, the selected stock's current-month option chain. These values are shown as evidence only; market-wide flows are not stock-specific, and option open interest is not a standalone signal. Stock-specific delivery evidence; market breadth and sector/macro alignment; audit, governance, promoter pledge, and business-quality checks; and a combined model validated out of sample remain unavailable. The service therefore returns no overall decision score, price targets, stop loss, risk/reward, or forecast probabilities. A technical rule score is evidence of a rule match, not a probability of profit and not the central decision score.
 
 ## Score calculation status
 
@@ -29,4 +29,5 @@ The current application reuses the existing RLS-protected `user_preferences` tab
 
 ## Known data limits
 
-Upstox's structured fundamentals endpoints supply company financial statements, ratios, shareholding, corporate actions, company profiles, and competitor profiles. They do not include every official filing, auditor opinion, related-party forensic check, promoter pledge, customer concentration, or management-quality assessment required by ASTRA's review checklist. The system must keep the decision blocked until those sources are connected and reviewed under their licensing terms.
+Upstox's structured fundamentals endpoints supply company financial statements, ratios, shareholding, corporate actions, company profiles, and competitor profiles. Its market-information endpoints also supply broad FII/DII activity and option-chain open interest. They do not include every official filing, auditor opinion, related-party forensic check, promoter pledge, customer concentration, delivery history, or management-quality assessment required by ASTRA's review checklist. The system must keep the decision blocked until those sources are connected and reviewed under their licensing terms.
+

@@ -6,7 +6,7 @@ ASTRA is an Indian-equity research workspace with a React/Vite dashboard and a P
 
 The home page centers on Upstox stock search, investment timeframe, a typed ASTRA assessment, market overview, watchlist, recent searches, and an expandable evidence view. Advanced research workspaces remain available from the collapsed sidebar group. `POST /api/v1/decision/analyze` returns the central decision contract documented in [decision methodology](outputs/decision-methodology.md).
 
-The combined 0–100 score, buy/sell verdict, targets, and forecast probabilities remain unavailable until required inputs and out-of-sample validation exist. This is intentional: current Upstox fundamentals do not contain every audit, governance, pledge, business-quality, market-alignment, or institutional-flow item in ASTRA's checklist. The interface surfaces that gap and returns `INSUFFICIENT DATA` rather than fabricating a recommendation.
+The combined 0–100 score, buy/sell verdict, targets, and forecast probabilities remain unavailable until required inputs and out-of-sample validation exist. ASTRA retrieves Upstox financial fundamentals plus market-wide FII/DII cash flows and, when available, the selected stock's monthly option-chain open interest. The current feed still does not provide every audit, governance, pledge, business-quality, delivery, sector/macro, or stock-specific institutional-flow item in ASTRA's checklist. The interface shows the evidence it did retrieve and returns `INSUFFICIENT DATA` rather than fabricating a recommendation.
 
 ## Data and execution state
 
@@ -72,3 +72,4 @@ There is no frontend unit-test runner configured yet; `npm run build` checks Typ
 - [Phase 1 architecture report](outputs/ASTRA-architecture-and-phase-1.md)
 - [Decision methodology and current validation limits](outputs/decision-methodology.md)
 - API docs are served by FastAPI at `http://127.0.0.1:8000/docs` while the backend is running.
+

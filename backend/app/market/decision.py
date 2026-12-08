@@ -80,6 +80,7 @@ def build_decision(
     timeframe: Timeframe,
     row: dict[str, Any],
     fundamental_report: dict[str, Any] | None,
+    market_activity: dict[str, Any] | None = None,
 ) -> DecisionResponse:
     """Summarize verified evidence without inventing a score or a trade plan."""
     quality_raw = row.get("quality") if isinstance(row.get("quality"), dict) else {}
@@ -91,6 +92,7 @@ def build_decision(
     as_of = row.get("data_timestamp")
 
     report = fundamental_report if isinstance(fundamental_report, dict) else {}
+    activity = market_activity if isinstance(market_activity, dict) else {}
     summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
     fundamental_complete = summary.get("state") == "complete"
     missing = list(dict.fromkeys(str(value) for value in summary.get("missing_checks", []) if value))
@@ -102,11 +104,16 @@ def build_decision(
         missing.extend(reasons or ["Market candles did not pass the data-quality checks."])
     if not fundamental_complete:
         missing.append("Required company fundamentals are not fully verified.")
-    # These dimensions are deliberately unavailable until licensed, timestamped
-    # sources and documented scoring/calibration are connected.
+    activity_missing = [str(value) for value in activity.get("missing_data", []) if value]
+    if not activity or activity.get("state") != "available":
+        missing.extend(activity_missing or ["Upstox institutional-flow and derivatives data is unavailable."])
+    else:
+        missing.extend(activity_missing)
+    missing.append("Stock-specific delivery history and delivery percentage are unavailable.")
+    # These dimensions remain unavailable until their sources and documented
+    # scoring/calibration are connected.
     missing.extend([
         "Market breadth, sector strength, and macro alignment are unavailable.",
-        "FII/DII, delivery, and relevant derivatives evidence is unavailable.",
         "The combined decision-score model has not passed out-of-sample validation.",
     ])
     missing = list(dict.fromkeys(missing))
@@ -152,7 +159,17 @@ def build_decision(
             missing_data=missing[:8],
         ),
         "market_alignment": ScoreComponent(score=None, state="unavailable", explanation="Market breadth, sector, and macro inputs are not connected.", missing_data=["NIFTY/sector/macro alignment"]),
-        "institutional_activity": ScoreComponent(score=None, state="unavailable", explanation="No sourced institutional-flow assessment is connected.", missing_data=["FII/DII, delivery, and derivatives positioning"]),
+        "institutional_activity": ScoreComponent(
+            score=None,
+            state=("available" if activity.get("state") == "available" else "partial" if activity.get("state") == "partial" else "unavailable"),
+            explanation=(
+                "Upstox market-wide FII/DII flows and the selected stock's nearest option-chain open interest are shown when available. "
+                "These are context only and do not have a validated decision score."
+                if activity else "Upstox institutional-flow and derivatives data has not been retrieved."
+            ),
+            evidence=[str(value) for value in activity.get("evidence", []) if value],
+            missing_data=(activity_missing + ["Stock-specific delivery history is unavailable."] if activity else ["FII/DII flows and option-chain open interest"]),
+        ),
         "risk_quality": ScoreComponent(
             score=None,
             state="partial" if usable and not stale and not simulated else "unavailable",
@@ -180,6 +197,14 @@ def build_decision(
         for name, reference in source_refs.items():
             if isinstance(reference, str):
                 sources.append(DecisionSource(name=f"Upstox {name.replace('_', ' ')}", as_of=report.get("retrieved_at"), reference=reference))
+    if activity:
+        for reference in activity.get("sources", []):
+            if isinstance(reference, str):
+                sources.append(DecisionSource(
+                    name="Upstox FII/DII and options market data",
+                    as_of=activity.get("retrieved_at"),
+                    reference=reference,
+                ))
     return DecisionResponse(
         instrument_id=str(instrument.get("isin") or instrument.get("provider_symbol") or instrument.get("symbol", "")),
         symbol=str(instrument.get("symbol", "")).upper(),
@@ -220,3 +245,4 @@ def build_decision(
         model_version="astra-decision-v1",
         validation_status=status,
     )
+

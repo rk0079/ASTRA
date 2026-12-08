@@ -1,8 +1,9 @@
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from backend.app.market.decision import build_decision
-from backend.app.market.upstox import fetch_upstox_ltp_quotes
+from backend.app.market.upstox import fetch_upstox_ltp_quotes, fetch_upstox_market_activity
 
 
 class CentralDecisionTests(unittest.TestCase):
@@ -66,6 +67,59 @@ class CentralDecisionTests(unittest.TestCase):
         self.assertEqual(payload["data_sources"][1]["reference"], "https://example.test/docs")
         self.assertEqual(len(payload["score_components"]), 5)
 
+    def test_market_activity_flows_and_option_oi_are_explained_without_becoming_a_trade_signal(self):
+        stamp = int(datetime.now(timezone.utc).timestamp() * 1000)
+        activity = {
+            "state": "available",
+            "retrieved_at": "2026-12-08T05:00:00+00:00",
+            "evidence": ["Market-wide FII cash flow showed net buying.", "Options PCR 1.65."],
+            "missing_data": [],
+            "sources": ["https://upstox.com/developer/api-documentation/get-fii-data/"],
+        }
+        result = build_decision(self.instrument, "swing", self.row, self.partial_report, activity)
+        self.assertEqual(result.verdict, "INSUFFICIENT DATA")
+        self.assertEqual(result.score_components["institutional_activity"].state, "available")
+        self.assertEqual(result.score_components["institutional_activity"].evidence, activity["evidence"])
+        self.assertEqual(result.score_components["institutional_activity"].score, None)
+        self.assertIn("Stock-specific delivery history and delivery percentage are unavailable.", result.missing_evidence)
+        self.assertTrue(any(source.reference == activity["sources"][0] for source in result.data_sources))
+
+
+class UpstoxMarketActivityTests(unittest.TestCase):
+    @patch("backend.app.market.upstox._upstox_get")
+    def test_fii_dii_flows_and_nearest_option_chain_are_summarized(self, get):
+        stamp = int(datetime.now(timezone.utc).timestamp() * 1000)
+        responses = {
+            "fii": {"status": "success", "data": {"NSE_EQ|CASH": [
+                {"time_stamp": stamp - 86_400_000, "buy_amount": 2_000_000_000, "sell_amount": 1_000_000_000},
+                {"time_stamp": stamp, "buy_amount": 3_000_000_000, "sell_amount": 1_000_000_000},
+            ]}},
+            "dii": {"status": "success", "data": {"NSE_EQ|CASH": [
+                {"time_stamp": stamp, "buy_amount": 900_000_000, "sell_amount": 1_000_000_000},
+            ]}},
+            "option": {"status": "success", "data": [
+                {"expiry": "2099-01-01", "strike_price": 100, "underlying_spot_price": 101, "call_options": {"market_data": {"oi": 100, "prev_oi": 90}}, "put_options": {"market_data": {"oi": 200, "prev_oi": 220}}},
+                {"expiry": "2099-01-01", "strike_price": 105, "underlying_spot_price": 101, "call_options": {"market_data": {"oi": 70, "prev_oi": 70}}, "put_options": {"market_data": {"oi": 80, "prev_oi": 80}}},
+            ]},
+        }
+        get.side_effect = lambda _token, path: responses["fii"] if "/market/fii?" in path else responses["dii"] if "/market/dii?" in path else responses["option"]
+
+        result = fetch_upstox_market_activity("private-token", "NSE_EQ|INE002A01018")
+
+        self.assertEqual(result["state"], "available")
+        self.assertEqual(result["fii"]["latest_net_inr"], 2_000_000_000)
+        self.assertEqual(result["dii"]["latest_net_inr"], -100_000_000)
+        self.assertEqual(result["options"]["put_call_oi_ratio"], 1.6471)
+        self.assertEqual(result["options"]["total_call_oi_change"], 10)
+        self.assertEqual(result["options"]["total_put_oi_change"], -20)
+        self.assertEqual(get.call_count, 3)
+
+    @patch("backend.app.market.upstox._upstox_get")
+    def test_invalid_underlying_never_calls_upstox(self, get):
+        with self.assertRaises(ValueError):
+            fetch_upstox_market_activity("private-token", "invalid/key")
+        get.assert_not_called()
+
 
 class UpstoxIndexQuoteTests(unittest.TestCase):
     @patch("backend.app.market.upstox._upstox_get")
@@ -90,3 +144,4 @@ class UpstoxIndexQuoteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
