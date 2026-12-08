@@ -1,0 +1,32 @@
+# ASTRA decision methodology (model version `astra-decision-v1`)
+
+## Current production behavior
+
+The central decision API combines the selected instrument, candle validation, Upstox fundamentals coverage, and existing rule evidence. It returns a typed response containing the verdict, evidence, missing checks, source references, data-quality state, timeframe, and model version.
+
+The current verdict is deliberately `INSUFFICIENT DATA` whenever any required evidence or a validated scoring input is missing. The following are not currently available as complete, licensed, timestamped inputs: market breadth and sector/macro alignment; institutional flows and delivery evidence; all audit, governance, pledge, and business-quality checks; and a combined model validated out of sample. The service therefore returns no overall decision score, price targets, stop loss, risk/reward, or forecast probabilities. A technical rule score is evidence of a rule match, not a probability of profit and not the central decision score.
+
+## Score calculation status
+
+No central score weights or thresholds are active. ASTRA does not assign neutral defaults, replace missing data with zero, or infer a score from UI presentation bands. The API emits five typed components—technical strength, fundamental quality, market alignment, institutional activity, and risk quality—with `score: null` until the corresponding evidence and versioned calibration exist. This prevents the UI from displaying a manufactured 0–100 score.
+
+## Requirements before enabling a score or directional verdict
+
+1. Define point-in-time inputs and freshness rules for each dimension.
+2. Group correlated technical inputs before weighting so the same trend signal is not counted repeatedly.
+3. Store a versioned configuration containing weights, thresholds, risk overrides, and missing-data behavior.
+4. Validate thresholds and directional outcomes on point-in-time, walk-forward, out-of-sample data, including transaction costs and survivorship controls.
+5. Report sample size, calibration/error measures, benchmark comparisons, and drift checks. Do not call a decision score a probability of profit.
+6. Permit entry, target, stop, and size fields only when the decision passes the market-quality, fundamental, suitability, session, and risk gates.
+
+## Response and audit fields
+
+`POST /api/v1/decision/analyze` returns symbol, company, exchange, timeframe, verdict, nullable score, five score components, simple explanation, positive and negative evidence, missing evidence, optional action levels, optional forecast probabilities, data-quality details, source links/timestamps, analysis timestamp, model version, and validation status. The model includes no order-placement capability; live execution remains disabled.
+
+## Supabase persistence
+
+The current application reuses the existing RLS-protected `user_preferences` table for private watchlists, search history, and a bounded local decision-history cache. `users` and `audit_logs` are present. Dedicated relational tables for saved analyses, prediction outcomes, paper orders/positions, and risk settings have not yet been implemented. No schema migration is required for the current preference-backed search and decision history.
+
+## Known data limits
+
+Upstox's structured fundamentals endpoints supply company financial statements, ratios, shareholding, corporate actions, company profiles, and competitor profiles. They do not include every official filing, auditor opinion, related-party forensic check, promoter pledge, customer concentration, or management-quality assessment required by ASTRA's review checklist. The system must keep the decision blocked until those sources are connected and reviewed under their licensing terms.

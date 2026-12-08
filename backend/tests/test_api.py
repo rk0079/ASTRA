@@ -1,16 +1,23 @@
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from fastapi.routing import APIRoute
 
 from backend.app.main import (
     AnalysisRequest,
+    DecisionAnalysisRequest,
     InstrumentInput,
     InstrumentListRequest,
     ScannerRequest,
     app,
     analysis_status,
+    analyze_stock_decision,
     explain_research_context,
+    market_overview,
 )
+from backend.app.market.provider import MockMarketDataProvider
+from backend.app.market.service import MarketDataService
 
 
 class ApiContractTests(unittest.TestCase):
@@ -33,6 +40,32 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(len(result["indices"]), 4)
         self.assertTrue(all(row["price"] is None for row in result["indices"]))
         self.assertTrue(all(row["change_percent"] is None for row in result["indices"]))
+
+    def test_market_overview_uses_private_upstox_quote_and_marks_retrieval_time(self):
+        quotes = {"NSE_INDEX|Nifty 50": {"price": 25_000.0, "previous_close": 24_500.0}}
+        configured = SimpleNamespace(upstox_configured=True, upstox_access_token="placeholder", market_data_configured=True)
+        with patch("backend.app.main.settings", configured), patch("backend.app.main.fetch_upstox_ltp_quotes", return_value=quotes):
+            result = market_overview(owner={"id": "owner"})
+        nifty = next(item for item in result["indices"] if item["symbol"] == "NIFTY50")
+        self.assertEqual(nifty["price"], 25_000.0)
+        self.assertAlmostEqual(nifty["change_percent"], 500 / 24_500 * 100, places=4)
+        self.assertEqual(nifty["source"], "Upstox LTP V3")
+        self.assertIn("retrieved_at", result["as_of_basis"])
+        self.assertEqual(result["breadth"]["state"], "unavailable")
+
+    def test_central_decision_route_returns_typed_insufficient_data_for_simulated_provider(self):
+        request = DecisionAnalysisRequest(instrument=InstrumentInput(
+            symbol="DEMO-RELIANCE", name="Reliance Industries", exchange="SIM"), timeframe="swing")
+        with patch("backend.app.main.market_service", MarketDataService(provider=MockMarketDataProvider())), \
+             patch("backend.app.main.settings", SimpleNamespace(upstox_configured=False)):
+            coroutine = analyze_stock_decision(request, owner=None)
+            with self.assertRaises(StopIteration) as completed:
+                coroutine.send(None)
+            result = completed.exception.value
+        self.assertEqual(result.verdict, "INSUFFICIENT DATA")
+        self.assertIsNone(result.decision_score)
+        self.assertTrue(result.data_quality.simulated)
+        self.assertEqual(result.validation_status, "blocked")
 
     def test_readiness_does_not_enable_trading_or_claim_a_feed(self):
         result = self.handler("/api/v1/system/status")()
@@ -57,7 +90,13 @@ class ApiContractTests(unittest.TestCase):
         self.assertIsNotNone(result["indicators"]["ema200"][-1])
 
     def test_scanner_exposes_six_rules_and_fail_closed_risk(self):
-        result = self.handler("/api/v1/market/scanner")(ScannerRequest(capital=100_000))
+        with patch("backend.app.main.market_service", MarketDataService(provider=MockMarketDataProvider())), \
+             patch("backend.app.main.settings", SimpleNamespace(upstox_configured=False)):
+            # With the provider disabled, this endpoint's optional await is skipped.
+            coroutine = self.handler("/api/v1/market/scanner")(ScannerRequest(capital=100_000), owner=None)
+            with self.assertRaises(StopIteration) as completed:
+                coroutine.send(None)
+            result = completed.exception.value
         self.assertTrue(result["simulated"])
         self.assertIn("SIMULATED", result["market_data_label"])
         self.assertEqual(len(result["rows"]), 3)

@@ -4,7 +4,7 @@ import asyncio
 import logging
 import re
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -13,12 +13,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.market.analysis import AnalysisContext, UnconfiguredAnalysisProvider
 from app.market_contracts import market_overview_payload, system_status_payload
+from app.market.decision import DecisionResponse, Timeframe, build_decision
 from app.market.risk import RiskSettings, market_session_status
 from app.market.fundamentals import analyze_fundamentals
 from app.market.fundamentals_provider import fetch_upstox_fundamentals
 from app.market.service import DEMO_INSTRUMENTS, MarketDataService, normalize_instrument
 from app.market.strategies import STRATEGY_CATALOG
-from app.market.upstox import INSTRUMENT_KEY_RE, UpstoxAPIError, UpstoxMarketDataProvider, extract_live_update, search_upstox_instruments
+from app.market.upstox import INSTRUMENT_KEY_RE, UpstoxAPIError, UpstoxMarketDataProvider, extract_live_update, fetch_upstox_ltp_quotes, search_upstox_instruments
 from app.settings import Settings
 
 settings = Settings.from_environment()
@@ -134,8 +135,48 @@ def system_status() -> dict:
 
 @app.get("/api/v1/market/overview", tags=["market"])
 def market_overview(owner: dict | None = Depends(_require_upstox_owner_if_enabled)) -> dict:
-    # Upstox values are returned only to the verified personal account owner.
-    return market_overview_payload(provider_configured=settings.market_data_configured)
+    if not settings.upstox_configured:
+        result = market_overview_payload(provider_configured=settings.market_data_configured)
+        result["market_session"] = market_session_status()
+        return result
+    # Keep the existing index watchlist private to the verified Upstox account owner.
+    index_keys = {
+        "NIFTY 50": ("NIFTY50", "NSE_INDEX|Nifty 50"),
+        "SENSEX": ("SENSEX", "BSE_INDEX|SENSEX"),
+        "BANK NIFTY": ("BANKNIFTY", "NSE_INDEX|Nifty Bank"),
+        "INDIA VIX": ("INDIAVIX", "NSE_INDEX|India VIX"),
+    }
+    retrieved_at = datetime.now(timezone.utc).isoformat()
+    try:
+        quotes = fetch_upstox_ltp_quotes(settings.upstox_access_token, [value[1] for value in index_keys.values()])
+    except UpstoxAPIError:
+        quotes = {}
+    indices = []
+    for name, (symbol, key) in index_keys.items():
+        quote = quotes.get(key, {})
+        price = quote.get("price")
+        previous_close = quote.get("previous_close")
+        change = ((price - previous_close) / previous_close * 100) if isinstance(price, (int, float)) and isinstance(previous_close, (int, float)) and previous_close > 0 else None
+        indices.append({
+            "name": name,
+            "symbol": symbol,
+            "price": price,
+            "change_percent": round(change, 4) if change is not None else None,
+            "state": "available" if isinstance(price, (int, float)) else "unavailable",
+            "reason": None if isinstance(price, (int, float)) else "upstox_index_quote_unavailable",
+            "source": "Upstox LTP V3" if isinstance(price, (int, float)) else None,
+            "as_of": retrieved_at if isinstance(price, (int, float)) else None,
+        })
+    available_count = sum(item["state"] == "available" for item in indices)
+    return {
+        "as_of": retrieved_at,
+        "as_of_basis": "retrieved_at; Upstox LTP response does not include an exchange trade timestamp",
+        "provider_state": "available" if available_count == len(indices) else "degraded" if available_count else "unavailable",
+        "provider_reason": None if available_count == len(indices) else "one_or_more_upstox_index_quotes_unavailable",
+        "market_session": market_session_status(),
+        "breadth": {"state": "unavailable", "reason": "market_breadth_source_not_configured"},
+        "indices": indices,
+    }
 
 
 class InstrumentInput(BaseModel):
@@ -165,6 +206,13 @@ class ScannerRequest(BaseModel):
     max_daily_loss_fraction: float = Field(default=0.02, gt=0, le=1)
     max_portfolio_exposure_fraction: float = Field(default=0.80, gt=0, le=1)
     minimum_risk_reward: float = Field(default=1.5, gt=0, le=100)
+
+
+class DecisionAnalysisRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    instrument: InstrumentInput
+    timeframe: Timeframe = "swing"
 
 
 class InstrumentListRequest(BaseModel):
@@ -218,7 +266,7 @@ def market_data_status(owner: dict | None = Depends(_require_upstox_owner_if_ena
         **market_service.health(),
         "session": market_session_status(),
         "real_market_feed": "upstox-v3-websocket" if live_provider else "not_configured",
-        "index_quotes": "available_via_instrument_search" if live_provider else "unavailable",
+        "index_quotes": "upstox_ltp_v3" if live_provider else "unavailable",
     }
 
 
@@ -279,6 +327,42 @@ async def market_fundamentals(
         return analyze_fundamentals(instrument.to_dict(), payload)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.post("/api/v1/decision/analyze", response_model=DecisionResponse, tags=["decision"])
+async def analyze_stock_decision(
+    request: DecisionAnalysisRequest,
+    owner: dict | None = Depends(_require_upstox_owner_if_enabled),
+) -> DecisionResponse:
+    """Produce the central, typed stock decision from market and fundamental evidence."""
+    interval_by_timeframe = {
+        "intraday": "15m",
+        "swing": "1h",
+        "short_term": "1d",
+        "long_term": "1d",
+    }
+    try:
+        instrument = normalize_instrument(**request.instrument.model_dump())
+        reports = await _load_fundamentals_for_instruments([instrument]) if settings.upstox_configured else {}
+        scan = market_service.scan(
+            [instrument],
+            fundamental_reports=reports,
+            interval=interval_by_timeframe[request.timeframe],
+        )
+        row = scan["rows"][0]
+        try:
+            daily_market = market_service.fetch(instrument, interval="1d", limit=5)
+            daily_candles = daily_market["candles"]
+            if len(daily_candles) >= 2 and daily_candles[-2]["close"] > 0:
+                row["daily_change_percent"] = (daily_candles[-1]["close"] - daily_candles[-2]["close"]) / daily_candles[-2]["close"] * 100
+        except (ValueError, RuntimeError):
+            row["daily_change_percent"] = None
+        report = reports.get((instrument.symbol.upper(), instrument.exchange.upper()))
+        return build_decision(instrument.to_dict(), request.timeframe, row, report)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail="Market data provider request failed") from error
 
 
 @app.post("/api/v1/market/scanner", tags=["market"])

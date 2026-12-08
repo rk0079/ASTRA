@@ -15,8 +15,11 @@ export interface MarketIndex {
 
 export interface MarketOverview {
   as_of: string;
+  as_of_basis?: string;
   provider_state: Availability;
   provider_reason: string | null;
+  market_session?: { state: string; reason: string | null };
+  breadth?: { state: Availability; reason: string | null };
   indices: MarketIndex[];
 }
 
@@ -139,6 +142,47 @@ export interface FundamentalReport {
   competitors: { instrument_key?: string; company_profile?: string; sector?: string }[];
   endpoint_status: Record<string, { state: string; reason: string | null; source_url: string | null }>;
   sources: Record<string, string>;
+}
+
+export type InvestmentTimeframe = "intraday" | "swing" | "short_term" | "long_term";
+export type DecisionVerdict = "STRONG BUY" | "BUY" | "WAIT" | "AVOID" | "SELL / EXIT" | "INSUFFICIENT DATA";
+
+export interface DecisionScoreComponent {
+  score: number | null;
+  state: "available" | "partial" | "unavailable";
+  explanation: string;
+  evidence: string[];
+  missing_data: string[];
+}
+
+export interface StockDecision {
+  instrument_id: string;
+  symbol: string;
+  company_name: string;
+  exchange: string;
+  timeframe: InvestmentTimeframe;
+  verdict: DecisionVerdict;
+  latest_price: number | null;
+  daily_change_percent: number | null;
+  market_data_as_of: string | null;
+  decision_score: number | null;
+  score_components: Record<string, DecisionScoreComponent>;
+  explanation: string;
+  positive_factors: string[];
+  negative_factors: string[];
+  missing_evidence: string[];
+  entry_zone: { low: number; high: number } | null;
+  targets: { target_1?: number; target_2?: number; target_3?: number } | null;
+  stop_loss: number | null;
+  risk_reward: number | null;
+  suggested_holding_period: string | null;
+  invalidation_conditions: string[];
+  forecast_probabilities: Record<string, number> | null;
+  data_quality: { state: "available" | "partial" | "unavailable"; provider: string; simulated: boolean; usable: boolean; stale: boolean; as_of: string | null; reasons: string[] };
+  data_sources: { name: string; as_of: string | null; reference: string | null }[];
+  analysis_timestamp: string;
+  model_version: string;
+  validation_status: "blocked" | "research_only" | "eligible";
 }
 
 export interface ScannerResponse {
@@ -303,6 +347,10 @@ export const scanMarket = (payload: {
   max_portfolio_exposure_fraction: number;
   minimum_risk_reward: number;
 }) => request<ScannerResponse>("/api/v1/market/scanner", { method: "POST", body: JSON.stringify(payload) });
+export const analyzeStockDecision = (instrument: Instrument, timeframe: InvestmentTimeframe) => request<StockDecision>(
+  "/api/v1/decision/analyze",
+  { method: "POST", body: JSON.stringify({ instrument, timeframe }) },
+);
 export const validateInstruments = (instruments: Instrument[]) => request<{
   valid: boolean;
   validated_count: number;

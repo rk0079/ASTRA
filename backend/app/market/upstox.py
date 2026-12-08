@@ -137,6 +137,29 @@ def search_upstox_instruments(access_token: str, query: str, exchange: str = "NS
     return results
 
 
+def fetch_upstox_ltp_quotes(access_token: str, instrument_keys: list[str]) -> dict[str, dict[str, float | str | None]]:
+    """Read last traded and previous-close values for a small private index universe."""
+    clean_keys = list(dict.fromkeys(key.strip() for key in instrument_keys if key and INSTRUMENT_KEY_RE.fullmatch(key.strip())))
+    if not clean_keys:
+        return {}
+    query = urlencode({"instrument_key": ",".join(clean_keys)})
+    payload = _upstox_get(access_token, f"/v3/market-quote/ltp?{query}")
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    wanted = set(clean_keys)
+    quotes: dict[str, dict[str, float | str | None]] = {}
+    for response_key, item in data.items():
+        if not isinstance(item, dict):
+            continue
+        raw_key = item.get("instrument_token")
+        key = str(raw_key) if raw_key else str(response_key).replace(":", "|", 1)
+        if key not in wanted:
+            continue
+        price = _finite_number(item.get("last_price"))
+        previous_close = _finite_number(item.get("cp"))
+        quotes[key] = {"price": price, "previous_close": previous_close}
+    return quotes
+
+
 def extract_live_update(message: Any, instrument_key: str) -> dict[str, Any] | None:
     """Reduce an SDK feed message to one instrument's current price and OHLC bars."""
     if not isinstance(message, dict):

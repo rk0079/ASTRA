@@ -2,6 +2,12 @@
 
 ASTRA is an Indian-equity research workspace with a React/Vite dashboard and a Python/FastAPI market-data and quantitative engine. It includes synthetic demo data, an optional personal Upstox adapter, data-quality checks, technical indicators, rule-based strategies, risk gates, a scanner, charts, and user watchlists.
 
+## Decision-first experience
+
+The home page centers on Upstox stock search, investment timeframe, a typed ASTRA assessment, market overview, watchlist, recent searches, and an expandable evidence view. Advanced research workspaces remain available from the collapsed sidebar group. `POST /api/v1/decision/analyze` returns the central decision contract documented in [decision methodology](outputs/decision-methodology.md).
+
+The combined 0–100 score, buy/sell verdict, targets, and forecast probabilities remain unavailable until required inputs and out-of-sample validation exist. This is intentional: current Upstox fundamentals do not contain every audit, governance, pledge, business-quality, market-alignment, or institutional-flow item in ASTRA's checklist. The interface surfaces that gap and returns `INSUFFICIENT DATA` rather than fabricating a recommendation.
+
 ## Data and execution state
 
 - Without Upstox configuration, the provider is **SIMULATED**. It generates synthetic candles for fictional `DEMO-*` instruments. Its values are not exchange prices.
@@ -32,7 +38,7 @@ npm install
 npm run dev
 ```
 
-Open the Vite URL (usually `http://localhost:5173`). Phase 2 workspaces are available from the sidebar: Dashboard, Market Intelligence, Stock Scanner, Signal Centre, Technical Analysis, Quantitative Lab, Strategy Laboratory, Paper Trading, Portfolio, Risk Management, and System Monitoring.
+Open the Vite URL (usually `http://localhost:5173`). The home page is the stock decision workspace. Advanced pages remain available from the sidebar, including market intelligence, scanner, signals, fundamentals, technical analysis, quantitative research, risk, paper trading, and monitoring. Several listed research modules remain roadmap-only; see the phase audit before treating them as implemented engines.
 
 The dashboard API defaults to `http://127.0.0.1:8000`. Set `VITE_API_BASE_URL` in the frontend environment only if the API uses a different address. Supabase browser settings use the publishable URL/key values; never put the service-role key or market/broker secrets in the frontend.
 
@@ -64,4 +70,5 @@ There is no frontend unit-test runner configured yet; `npm run build` checks Typ
 
 - [Phase 2 architecture assessment](outputs/ASTRA-phase-2-audit.md)
 - [Phase 1 architecture report](outputs/ASTRA-architecture-and-phase-1.md)
+- [Decision methodology and current validation limits](outputs/decision-methodology.md)
 - API docs are served by FastAPI at `http://127.0.0.1:8000/docs` while the backend is running.

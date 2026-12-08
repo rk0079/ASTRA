@@ -32,6 +32,7 @@ import { getSystemStatus, type SystemStatus } from "./api";
 import { supabase, supabaseConfigured } from "./lib/supabase";
 import { isPhase2Section, MarketWorkspace } from "./features/market/MarketWorkspace";
 import { FundamentalsWorkspace } from "./features/fundamentals/FundamentalsWorkspace";
+import { DecisionWorkspace } from "./features/decision/DecisionWorkspace";
 
 const navItems = [
   { label: "Dashboard", path: "/", phase: 1, icon: LayoutDashboard },
@@ -139,12 +140,21 @@ function App() {
         </Link>
         <div className="workspace-label">RESEARCH TERMINAL <span className="status-dot" /></div>
         <nav className="nav-list" aria-label="Main navigation">
-          {navItems.map(({ label, path, phase, icon: Icon }) => (
+          {navItems.filter((item) => ["/", "/market", "/scanner", "/signals", "/research", "/settings"].includes(item.path)).map(({ label, path, phase, icon: Icon }) => (
             <NavLink key={path} to={path} end={path === "/"} onClick={() => setMobileNavOpen(false)} className={({ isActive }) => "nav-item" + (isActive ? " active" : "")}>
               <Icon size={16} strokeWidth={1.8} /><span>{label}</span>
               {phase > 1 && <span className="phase-tag">P{phase}</span>}
             </NavLink>
           ))}
+          <details className="nav-research-group">
+            <summary><SlidersHorizontal size={16} strokeWidth={1.8} /><span>Advanced research</span></summary>
+            {navItems.filter((item) => !["/", "/market", "/scanner", "/signals", "/research", "/settings"].includes(item.path)).map(({ label, path, phase, icon: Icon }) => (
+              <NavLink key={path} to={path} onClick={() => setMobileNavOpen(false)} className={({ isActive }) => "nav-item" + (isActive ? " active" : "")}>
+                <Icon size={16} strokeWidth={1.8} /><span>{label}</span>
+                {phase > 1 && <span className="phase-tag">P{phase}</span>}
+              </NavLink>
+            ))}
+          </details>
         </nav>
         <div className="sidebar-footer">
           <div className="footer-status"><span className="pulse-dot" /> PAPER / LIVE EXECUTION OFF</div>
@@ -159,7 +169,7 @@ function App() {
           <div className="mobile-brand"><span className="brand-mark"><Activity size={18} /></span><strong>ASTRA</strong></div>
           <div className="breadcrumbs"><span>ASTRA</span><span className="crumb-sep">/</span><strong>{title}</strong></div>
           <div className="topbar-actions">
-            <div className="market-status"><span className="status-dot muted" />{system?.market_data === "available" ? "Feed connected" : "Market data unavailable"}</div>
+            <div className="market-status"><span className="status-dot muted" />{system?.market_data === "available" ? "Data provider configured" : "Market data unavailable"}</div>
             <button className="icon-button" aria-label="Notifications"><Bell size={17} /></button>
             <Link className="user-chip" to="/settings" title={userEmail ?? "Account settings"}>{userEmail ? userEmail.slice(0, 1).toUpperCase() : "A"}</Link>
           </div>
@@ -168,7 +178,7 @@ function App() {
         {apiError && <div className="api-banner" role="status">API is not responding. Dashboard values remain unavailable until the backend starts.</div>}
 
         <Routes>
-          <Route path="/" element={<MarketWorkspace section="/" />} />
+          <Route path="/" element={<DecisionWorkspace />} />
           <Route path="/fundamentals" element={<FundamentalsWorkspace />} />
           <Route path="/settings" element={<SettingsPage userEmail={userEmail} userId={userId} onSignOut={signOut} />} />
           {navItems.filter((item) => item.path !== "/" && item.path !== "/settings" && item.path !== "/fundamentals").map((item) => (
