@@ -266,7 +266,7 @@ export function MarketWorkspace({ section }: { section: string }) {
   const signals = useMemo(() => (scan?.rows ?? []).flatMap((row) => row.signals.filter((signal) => enabledStrategies.includes(signal.strategy_key))), [scan, enabledStrategies]);
   const actionable = signals.filter((signal) => signal.direction === "BULLISH" || signal.direction === "BEARISH");
   const eligibleCount = (scan?.rows ?? []).flatMap((row) => row.risk_checks).filter((check) => check.eligible).length;
-  const title = section === "/" ? "Trading dashboard" : sectionTitle(section);
+  const title = section === "/" ? "Signal dashboard" : sectionTitle(section);
   const marketIsSimulated = scan?.simulated ?? candles?.simulated ?? dataStatus?.simulated ?? !UPSTOX_ENABLED;
   const providerBadge = candles?.provider === "upstox"
     ? streamState === "connected" ? "UPSTOX LIVE · PERSONAL USE" : "UPSTOX · PERSONAL USE"
@@ -342,16 +342,16 @@ export function MarketWorkspace({ section }: { section: string }) {
 
   return <div className="page-content market-workspace">
     <section className="page-heading workspace-title">
-      <div><div className="eyebrow">ASTRA V1 <span className="phase-label">RESEARCH MODE</span></div><h1>{title}</h1><p>Market data and quantitative research with visible provenance and fail-closed risk controls.</p></div>
-      <div className="workspace-actions"><span className={marketIsSimulated ? "simulation-badge" : "market-live-badge"}><span />{providerBadge}</span><button className="button button-quiet" onClick={() => void runScan()} disabled={scanBusy}><RefreshCw size={14} className={scanBusy ? "spin-icon" : ""} />{scanBusy ? "Scanning…" : "Run scan"}</button></div>
+      <div><div className="eyebrow">ASTRA V1 <span className="phase-label">SIGNALS ONLY · NO ORDERS</span></div><h1>{title}</h1><p>Market candles produce rule-based research signals. Live order placement is disabled.</p></div>
+      <div className="workspace-actions"><span className={marketIsSimulated ? "simulation-badge" : "market-live-badge"}><span />{providerBadge}</span><button className="button button-quiet" onClick={() => void runScan()} disabled={scanBusy}><RefreshCw size={14} className={scanBusy ? "spin-icon" : ""} />{scanBusy ? "Scanning…" : "Run signal scan"}</button></div>
     </section>
 
     {error && <div className="workspace-alert" role="status"><AlertTriangle size={15} />{error}</div>}
     <section className="workspace-stats">
       <Metric label="Watchlist" value={String(watchlist.length)} detail="user declared" icon={<Search size={16} />} />
       <Metric label={marketIsSimulated ? "Simulated instruments" : "Watchlist instruments"} value={String(scan?.rows.length ?? 0)} detail={`${scan?.interval ?? interval} candles`} icon={<BarChart3 size={16} />} />
-      <Metric label="Rule signals" value={String(actionable.length)} detail="not calibrated probabilities" icon={<Activity size={16} />} />
-      <Metric label="Risk eligible" value={String(eligibleCount)} detail="paper-only gate" icon={<ShieldCheck size={16} />} />
+      <Metric label="Directional signals" value={String(actionable.length)} detail="rule evidence, not probabilities" icon={<Activity size={16} />} />
+      <Metric label="Risk checks passed" value={String(eligibleCount)} detail="informational only · no orders" icon={<ShieldCheck size={16} />} />
     </section>
 
     {(section === "/" || section === "/market") && <IndexStatus overview={overview} />}
@@ -403,13 +403,13 @@ export function MarketWorkspace({ section }: { section: string }) {
     </div>
 
     {(section === "/" || section === "/signals" || section === "/strategies") && <section className="panel signal-panel">
-      <div className="panel-heading"><div><span className="eyebrow">COMPLETED CANDLE RULES</span><h2>Strategy signals</h2></div><span className="foundation-tag">{signals.length} outputs</span></div>
+      <div className="panel-heading"><div><span className="eyebrow">COMPLETED-CANDLE RESEARCH · SIGNALS ONLY</span><h2>Research signals</h2></div><span className="foundation-tag">{signals.length} outputs</span></div>
       <div className="signal-grid">{signals.slice(0, 12).map((signal) => <article className="signal-card" key={signal.id}>
         <div className="signal-card-top"><strong>{signal.instrument}</strong><span className={`signal-direction ${signal.direction.toLowerCase()}`}>{signal.direction.replace("_", " ")}</span></div>
         <span className="signal-strategy">{signal.strategy_name}</span>
         <p>{signal.explanation}</p>
         <div className="signal-meta"><span>Rule score {signal.evidence_score}/100</span><span>{signal.risk_reward_ratio ? `${signal.risk_reward_ratio.toFixed(1)}R` : "No plan"}</span></div>
-        <div className="signal-warning">Evidence score; not a probability of profit. {signal.simulated ? "Synthetic input data." : "Upstox personal-use data."}</div>
+        <div className="signal-warning">Evidence score, not a probability of profit. No order is placed. {signal.simulated ? "Synthetic input data." : "Upstox personal-use data."}</div>
       </article>)}{!signals.length && <div className="table-empty">No strategy output yet. Start the API and run a scan.</div>}</div>
     </section>}
 
@@ -419,7 +419,7 @@ export function MarketWorkspace({ section }: { section: string }) {
       {section === "/monitoring" && <MonitoringPanel status={dataStatus} scan={scan} />}
     </section>
 
-    <footer className="workspace-footer">{UPSTOX_ENABLED ? "Upstox market data is restricted to your own private use and is available only after signing into the configured ASTRA account. Live order execution remains disabled." : "Synthetic prices and rule scores are for interface development only. Index data, exchange memberships, performance, and trade eligibility are not represented as verified."}</footer>
+    <footer className="workspace-footer">{UPSTOX_ENABLED ? "ASTRA generates personal research signals from Upstox market data. Signals are informational only; no orders are submitted. Upstox data is restricted to your private use." : "Synthetic prices and rule scores are for interface development only. Signals are informational only; no orders are submitted."}</footer>
   </div>;
 }
 
