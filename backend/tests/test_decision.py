@@ -2,11 +2,17 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from backend.app.market.decision import build_decision
+from backend.app.market.decision import DECISION_MODEL_CONFIG, build_decision, validate_decision_model_config
 from backend.app.market.upstox import fetch_upstox_ltp_quotes, fetch_upstox_market_activity
 
 
 class CentralDecisionTests(unittest.TestCase):
+    def test_candidate_model_weights_are_documented_but_disabled_until_validation(self):
+        validate_decision_model_config()
+        self.assertFalse(DECISION_MODEL_CONFIG["score_enabled"])
+        self.assertEqual(sum(DECISION_MODEL_CONFIG["dimension_weights"].values()), 1.0)
+        self.assertEqual(DECISION_MODEL_CONFIG["verdict_thresholds"]["strong_buy_min"], 80)
+
     def setUp(self):
         self.instrument = {
             "symbol": "RELIANCE",

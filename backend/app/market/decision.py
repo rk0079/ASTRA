@@ -13,6 +13,55 @@ Verdict = Literal["STRONG BUY", "BUY", "WAIT", "AVOID", "SELL / EXIT", "INSUFFIC
 EvidenceState = Literal["available", "partial", "unavailable"]
 
 
+# Candidate v1 scoring configuration. It is deliberately disabled until the
+# component inputs and final verdicts pass point-in-time out-of-sample review.
+# Keep weights and thresholds here versioned with the methodology document.
+DECISION_MODEL_CONFIG = {
+    "version": "astra-decision-v1",
+    "score_enabled": False,
+    "dimension_weights": {
+        "technical_strength": 0.25,
+        "fundamental_quality": 0.30,
+        "market_alignment": 0.15,
+        "institutional_activity": 0.10,
+        "risk_quality": 0.20,
+    },
+    "verdict_thresholds": {
+        "strong_buy_min": 80,
+        "buy_min": 65,
+        "wait_min": 45,
+        "avoid_below": 45,
+    },
+    "require_all_dimensions": True,
+    "critical_overrides": (
+        "missing_or_stale_market_data",
+        "incomplete_fundamental_review",
+        "critical_governance_or_audit_risk",
+        "risk_limit_breach",
+        "unvalidated_model",
+    ),
+}
+
+
+def validate_decision_model_config(config: dict[str, Any] = DECISION_MODEL_CONFIG) -> None:
+    """Fail fast if the versioned, currently inactive model config is edited incorrectly."""
+    weights = config.get("dimension_weights", {})
+    required = {
+        "technical_strength", "fundamental_quality", "market_alignment",
+        "institutional_activity", "risk_quality",
+    }
+    if set(weights) != required or any(not isinstance(weight, (int, float)) or weight < 0 for weight in weights.values()):
+        raise ValueError("Decision model weights must define five non-negative dimensions.")
+    if abs(sum(weights.values()) - 1.0) > 1e-9:
+        raise ValueError("Decision model weights must sum to 1.0.")
+    thresholds = config.get("verdict_thresholds", {})
+    if not (0 <= thresholds.get("wait_min", -1) < thresholds.get("buy_min", -1) < thresholds.get("strong_buy_min", -1) <= 100):
+        raise ValueError("Decision verdict score thresholds are out of order.")
+
+
+validate_decision_model_config()
+
+
 class ScoreComponent(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -247,6 +296,6 @@ def build_decision(
         ),
         data_sources=sources,
         analysis_timestamp=datetime.now(timezone.utc),
-        model_version="astra-decision-v1",
+        model_version=DECISION_MODEL_CONFIG["version"],
         validation_status=status,
     )

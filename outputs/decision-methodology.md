@@ -6,9 +6,21 @@ The central decision API combines the selected instrument, candle validation, Up
 
 The current verdict is deliberately `INSUFFICIENT DATA` whenever any required evidence or a validated scoring input is missing. The response includes a plain-language `suggested_action`; while blocked, it instructs the user to wait for required evidence and does not produce trade levels. ASTRA now automatically requests market-wide FII and DII cash-flow history and, where Upstox returns it, the selected stock's current-month option chain. These values are shown as evidence only; market-wide flows are not stock-specific, and option open interest is not a standalone signal. Stock-specific delivery evidence; market breadth and sector/macro alignment; audit, governance, promoter pledge, and business-quality checks; and a combined model validated out of sample remain unavailable. The service therefore returns no overall decision score, price targets, stop loss, risk/reward, or forecast probabilities. A technical rule score is evidence of a rule match, not a probability of profit and not the central decision score.
 
-## Score calculation status
+## Candidate scoring framework and current status
 
-No central score weights or thresholds are active. ASTRA does not assign neutral defaults, replace missing data with zero, or infer a score from UI presentation bands. The API emits five typed components—technical strength, fundamental quality, market alignment, institutional activity, and risk quality—with `score: null` until the corresponding evidence and versioned calibration exist. This prevents the UI from displaying a manufactured 0–100 score.
+The versioned candidate configuration is in `backend/app/market/decision.py` as `DECISION_MODEL_CONFIG`. Its weights sum to 100%:
+
+| Dimension | Candidate weight |
+| --- | ---: |
+| Technical strength | 25% |
+| Fundamental quality | 30% |
+| Market alignment | 15% |
+| Institutional activity | 10% |
+| Risk quality | 20% |
+
+Candidate score bands are `STRONG BUY` at 80–100, `BUY` at 65–79, `WAIT` at 45–64, and `AVOID` below 45. `SELL / EXIT` is position-aware and is not a low score or a short-opening signal. A score alone cannot make a directional verdict: all five dimensions, fresh usable data, a complete fundamental review, no critical risk override, and successful out-of-sample validation are required. Critical overrides include missing or stale market data, incomplete fundamentals, critical audit/governance risk, risk-limit breaches, and an unvalidated model.
+
+`score_enabled` remains `false` because the candidate component inputs and verdict thresholds have not passed point-in-time, walk-forward validation. ASTRA therefore does not assign neutral defaults, replace missing data with zero, or infer a score from UI presentation bands. The API emits five typed components—technical strength, fundamental quality, market alignment, institutional activity, and risk quality—with `score: null` until each input has validated evidence and the combined configuration is enabled after calibration. This prevents the UI from displaying a manufactured 0–100 score.
 
 ## Requirements before enabling a score or directional verdict
 
