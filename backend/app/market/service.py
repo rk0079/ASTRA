@@ -70,7 +70,13 @@ class MarketDataService:
         self.request_count += 1
         batch = self._fetch_with_retry(instrument, interval, limit)
         now = datetime.now(timezone.utc)
-        expected = expected_candle_times(batch.candles, interval)
+        # Daily Upstox candles have provider-specific timestamps and exchange holidays;
+        # without an exchange calendar, weekday gap inference would reject valid data.
+        expected = (
+            []
+            if interval == "1d" and not batch.simulated
+            else expected_candle_times(batch.candles, interval)
+        )
         candles, quality = normalize_and_validate(
             batch.candles,
             expected_timestamps=expected,
