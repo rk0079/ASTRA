@@ -187,6 +187,8 @@ def _upstox_get(access_token: str, path: str) -> dict[str, Any]:
         headers={
             "Content-Type": "application/json",
             "Accept": "application/json",
+            # Upstox edge may block urllib's generic default User-Agent (403/1010).
+            "User-Agent": "ASTRA/1.0",
             "Authorization": f"Bearer {access_token}",
         },
         method="GET",
