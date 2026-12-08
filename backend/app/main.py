@@ -1,6 +1,7 @@
 """ASTRA research API. Simulated market values are always labeled as such."""
 
 import asyncio
+import logging
 import threading
 from datetime import datetime
 
@@ -12,12 +13,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.market.analysis import AnalysisContext, UnconfiguredAnalysisProvider
 from app.market_contracts import market_overview_payload, system_status_payload
 from app.market.risk import RiskSettings, market_session_status
+from app.market.fundamentals import validate_review_row
 from app.market.service import DEMO_INSTRUMENTS, MarketDataService, normalize_instrument
 from app.market.strategies import STRATEGY_CATALOG
 from app.market.upstox import INSTRUMENT_KEY_RE, UpstoxAPIError, UpstoxMarketDataProvider, extract_live_update, search_upstox_instruments
 from app.settings import Settings
 
 settings = Settings.from_environment()
+logger = logging.getLogger("astra.api")
 market_provider = UpstoxMarketDataProvider(settings.upstox_access_token) if settings.upstox_configured else None
 market_service = MarketDataService(provider=market_provider) if market_provider else MarketDataService()
 analysis_provider = UnconfiguredAnalysisProvider()
@@ -35,9 +38,9 @@ app.add_middleware(
 )
 
 
-async def _verify_market_owner_token(access_token: str) -> dict:
-    if not settings.market_owner_auth_configured:
-        raise HTTPException(status_code=503, detail="Personal market-data access is not configured")
+async def _verify_supabase_user_token(access_token: str) -> dict:
+    if not settings.supabase_url or not settings.supabase_publishable_key:
+        raise HTTPException(status_code=503, detail="Supabase account verification is not configured")
     try:
         async with httpx.AsyncClient(timeout=8) as client:
             response = await client.get(
@@ -53,9 +56,58 @@ async def _verify_market_owner_token(access_token: str) -> dict:
         raise HTTPException(status_code=401, detail="Sign in is required")
     user = response.json()
     user_id = str(user.get("id", "")).strip() if isinstance(user, dict) else ""
-    if not user_id or user_id != settings.upstox_allowed_user_id:
-        raise HTTPException(status_code=403, detail="Market data is restricted to the personal account owner")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Sign in is required")
     return {"id": user_id}
+
+
+async def _verify_market_owner_token(access_token: str) -> dict:
+    if not settings.market_owner_auth_configured:
+        raise HTTPException(status_code=503, detail="Personal market-data access is not configured")
+    user = await _verify_supabase_user_token(access_token)
+    if user["id"] != settings.upstox_allowed_user_id:
+        raise HTTPException(status_code=403, detail="Market data is restricted to the personal account owner")
+    return user
+
+
+async def _load_fundamental_reviews(access_token: str) -> dict[tuple[str, str], dict]:
+    """Read only the signed-in user's filings/reviews through Supabase RLS."""
+    if not settings.supabase_url or not settings.supabase_publishable_key:
+        return {}
+    headers = {
+        "apikey": settings.supabase_publishable_key,
+        "Authorization": f"Bearer {access_token}",
+        "Accept": "application/json",
+    }
+    rest_url = f"{settings.supabase_url.rstrip('/')}/rest/v1"
+    try:
+        async with httpx.AsyncClient(timeout=8) as client:
+            reviews_response = await client.get(
+                f"{rest_url}/fundamental_reviews",
+                params={"select": "symbol,exchange,review_state,checks,verified_at"},
+                headers=headers,
+            )
+            filings_response = await client.get(
+                f"{rest_url}/fundamental_filings",
+                params={"select": "id,symbol,exchange,extraction_status,official_source_confirmed"},
+                headers=headers,
+            )
+        reviews_response.raise_for_status()
+        filings_response.raise_for_status()
+        review_rows = reviews_response.json()
+        filing_rows = filings_response.json()
+        if not isinstance(review_rows, list) or not isinstance(filing_rows, list):
+            raise ValueError("Unexpected Supabase response shape")
+        result: dict[tuple[str, str], dict] = {}
+        for row in review_rows:
+            if not isinstance(row, dict):
+                continue
+            review = validate_review_row(row, filing_rows)
+            result[(review["symbol"], review["exchange"])] = review
+        return result
+    except (httpx.HTTPError, ValueError, TypeError) as error:
+        logger.warning("fundamental review lookup failed (%s); directional signals remain blocked", type(error).__name__)
+        return {}
 
 
 async def _require_upstox_owner_if_enabled(
@@ -200,11 +252,24 @@ def market_candles(
 
 
 @app.post("/api/v1/market/scanner", tags=["market"])
-def market_scanner(request: ScannerRequest, owner: dict | None = Depends(_require_upstox_owner_if_enabled)) -> dict:
+async def market_scanner(
+    request: ScannerRequest,
+    authorization: str | None = Header(default=None),
+    owner: dict | None = Depends(_require_upstox_owner_if_enabled),
+) -> dict:
     try:
+        access_token = authorization.removeprefix("Bearer ").strip() if authorization and authorization.startswith("Bearer ") else ""
+        if authorization and not access_token:
+            raise HTTPException(status_code=401, detail="Invalid account authorization")
+        if access_token:
+            await _verify_supabase_user_token(access_token)
+            fundamental_reviews = await _load_fundamental_reviews(access_token)
+        else:
+            fundamental_reviews = {}
         instruments = [normalize_instrument(**item.model_dump()) for item in request.instruments]
         return market_service.scan(
             instruments,
+            fundamental_reviews=fundamental_reviews,
             interval=request.interval,
             capital=request.capital,
             current_exposure=request.current_exposure,
@@ -388,4 +453,5 @@ def explain_research_context(request: AnalysisRequest) -> dict:
         data_timestamp=request.data_timestamp,
         evidence=tuple(request.evidence),
     ))
+
 

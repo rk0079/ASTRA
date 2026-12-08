@@ -47,6 +47,9 @@ export interface Signal {
   strategy_key: string;
   strategy_name: string;
   direction: "BULLISH" | "BEARISH" | "HOLD" | "NO_TRADE";
+  technical_direction?: "BULLISH" | "BEARISH" | "HOLD" | "NO_TRADE";
+  fundamental_status?: "pending" | "complete";
+  fundamental_bias?: "pending" | "positive" | "neutral" | "negative";
   entry_reference: number | null;
   stop_reference: number | null;
   target_reference: number | null;
@@ -94,6 +97,14 @@ export interface ScannerResponse {
   simulated: boolean;
   market_data_label: string;
   session: { state: string; reason: string | null };
+  fundamental_review: {
+    state: "pending" | "partial" | "complete";
+    source: "official_filings";
+    complete: boolean;
+    required_checks: { id: string; label: string }[];
+    items: { symbol: string; exchange: string; state: "pending" | "complete"; bias: "pending" | "positive" | "neutral" | "negative"; positive_count: number; negative_count: number; neutral_count: number; verified_at: string | null }[];
+    message: string;
+  };
   scanned_at: string;
   rows: ScanRow[];
 }
@@ -237,4 +248,5 @@ export const validateInstruments = (instruments: Instrument[]) => request<{
   instruments: Instrument[];
   provenance_note: string;
 }>("/api/v1/market/instruments/validate", { method: "POST", body: JSON.stringify({ instruments }) });
+
 

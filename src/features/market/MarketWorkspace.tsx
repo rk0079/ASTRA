@@ -15,6 +15,7 @@ import {
   type Instrument,
   type MarketOverview,
   type ScanRow,
+  type Signal,
   type ScannerResponse,
   type StrategyDefinition,
 } from "../../api";
@@ -265,6 +266,8 @@ export function MarketWorkspace({ section }: { section: string }) {
   }), [scan, search, exchangeFilter]);
   const signals = useMemo(() => (scan?.rows ?? []).flatMap((row) => row.signals.filter((signal) => enabledStrategies.includes(signal.strategy_key))), [scan, enabledStrategies]);
   const actionable = signals.filter((signal) => signal.direction === "BULLISH" || signal.direction === "BEARISH");
+  const pendingTechnicalSetups = signals.filter((signal) => signal.direction === "NO_TRADE" && signal.fundamental_status === "pending" && (signal.technical_direction === "BULLISH" || signal.technical_direction === "BEARISH"));
+  const nonAlignedSetups = signals.filter((signal) => signal.direction === "NO_TRADE" && signal.fundamental_status === "complete" && (signal.technical_direction === "BULLISH" || signal.technical_direction === "BEARISH"));
   const eligibleCount = (scan?.rows ?? []).flatMap((row) => row.risk_checks).filter((check) => check.eligible).length;
   const title = section === "/" ? "Signal dashboard" : sectionTitle(section);
   const marketIsSimulated = scan?.simulated ?? candles?.simulated ?? dataStatus?.simulated ?? !UPSTOX_ENABLED;
@@ -347,10 +350,11 @@ export function MarketWorkspace({ section }: { section: string }) {
     </section>
 
     {error && <div className="workspace-alert" role="status"><AlertTriangle size={15} />{error}</div>}
+    {(scan?.fundamental_review.state ?? "pending") !== "complete" && <div className="workspace-alert fundamental-gate-alert" role="status"><AlertTriangle size={15} /><span><strong>FUNDAMENTAL REVIEW INCOMPLETE.</strong> {scan?.fundamental_review.message ?? "Buy/Sell signals stay blocked until all nine official-filing checks are verified for the scanned companies."} Technical setups are research evidence only.</span></div>}
     <section className="workspace-stats">
       <Metric label="Watchlist" value={String(watchlist.length)} detail="user declared" icon={<Search size={16} />} />
       <Metric label={marketIsSimulated ? "Simulated instruments" : "Watchlist instruments"} value={String(scan?.rows.length ?? 0)} detail={`${scan?.interval ?? interval} candles`} icon={<BarChart3 size={16} />} />
-      <Metric label="Directional signals" value={String(actionable.length)} detail="rule evidence, not probabilities" icon={<Activity size={16} />} />
+      <Metric label="Final Buy/Sell signals" value={String(actionable.length)} detail={`${pendingTechnicalSetups.length} pending · ${nonAlignedSetups.length} not aligned`} icon={<Activity size={16} />} />
       <Metric label="Risk checks passed" value={String(eligibleCount)} detail="informational only · no orders" icon={<ShieldCheck size={16} />} />
     </section>
 
@@ -405,7 +409,7 @@ export function MarketWorkspace({ section }: { section: string }) {
     {(section === "/" || section === "/signals" || section === "/strategies") && <section className="panel signal-panel">
       <div className="panel-heading"><div><span className="eyebrow">COMPLETED-CANDLE RESEARCH · SIGNALS ONLY</span><h2>Research signals</h2></div><span className="foundation-tag">{signals.length} outputs</span></div>
       <div className="signal-grid">{signals.slice(0, 12).map((signal) => <article className="signal-card" key={signal.id}>
-        <div className="signal-card-top"><strong>{signal.instrument}</strong><span className={`signal-direction ${signal.direction.toLowerCase()}`}>{signal.direction.replace("_", " ")}</span></div>
+        <div className="signal-card-top"><strong>{signal.instrument}</strong><span className={`signal-direction ${signal.direction.toLowerCase()}`}>{signalOutcomeLabel(signal)}</span></div>
         <span className="signal-strategy">{signal.strategy_name}</span>
         <p>{signal.explanation}</p>
         <div className="signal-meta"><span>Rule score {signal.evidence_score}/100</span><span>{signal.risk_reward_ratio ? `${signal.risk_reward_ratio.toFixed(1)}R` : "No plan"}</span></div>
@@ -440,6 +444,7 @@ function IndexStatus({ overview }: { overview: MarketOverview | null }) {
 function ScannerTableRow({ row, selected, enabledStrategies, onSelect }: { row: ScanRow; selected: boolean; enabledStrategies: string[]; onSelect: () => void }) {
   const visibleSignals = row.signals.filter((signal) => enabledStrategies.includes(signal.strategy_key));
   const topSignal = visibleSignals.find((signal) => signal.direction === "BULLISH" || signal.direction === "BEARISH");
+  const gatedSetup = visibleSignals.find((signal) => signal.direction === "NO_TRADE" && (signal.technical_direction === "BULLISH" || signal.technical_direction === "BEARISH"));
   const change = row.change_percent;
   return <tr className={selected ? "selected" : ""} onClick={onSelect} tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") onSelect(); }}>
     <td><strong>{row.instrument.symbol}</strong><small>{row.instrument.exchange} · {row.instrument.name}</small></td>
@@ -448,8 +453,15 @@ function ScannerTableRow({ row, selected, enabledStrategies, onSelect }: { row: 
     <td className="numeric">{row.volume == null ? "—" : formatCompact(row.volume)}</td>
     <td className="numeric">{row.rsi14 == null ? <span className="muted-text">warming</span> : row.rsi14.toFixed(1)}</td>
     <td><span className={`alignment-chip ${row.ema_alignment}`}>{row.ema_alignment.replace("_", " ")}</span></td>
-    <td>{topSignal ? <span className={`signal-chip ${topSignal.direction.toLowerCase()}`}>{topSignal.direction}</span> : <span className="muted-text">HOLD / NO TRADE</span>}</td>
+    <td>{topSignal ? <span className={`signal-chip ${topSignal.direction.toLowerCase()}`}>{topSignal.direction}</span> : gatedSetup ? <span className="muted-text">{signalOutcomeLabel(gatedSetup)}</span> : <span className="muted-text">HOLD / NO TRADE</span>}</td>
   </tr>;
+}
+
+function signalOutcomeLabel(signal: Signal) {
+  if (signal.fundamental_status === "pending" && (signal.technical_direction === "BULLISH" || signal.technical_direction === "BEARISH")) return "FUNDAMENTALS PENDING";
+  if (signal.direction === "NO_TRADE" && signal.fundamental_status === "complete" && signal.fundamental_bias === "neutral") return "FUNDAMENTALS NEUTRAL";
+  if (signal.direction === "NO_TRADE" && signal.fundamental_status === "complete" && (signal.technical_direction === "BULLISH" || signal.technical_direction === "BEARISH")) return "FUNDAMENTALS CONFLICT";
+  return signal.direction.replace("_", " ");
 }
 
 function PriceChart({ response }: { response: CandleResponse }) {
@@ -705,3 +717,4 @@ function errorText(value: unknown) { return value instanceof Error ? value.messa
 function sectionTitle(path: string) {
   return ({ "/market": "Market intelligence", "/scanner": "Stock scanner", "/signals": "Signal centre", "/technical": "Technical analysis", "/quant": "Quantitative lab", "/strategies": "Strategy laboratory", "/paper-trading": "Paper trading", "/portfolio": "Portfolio", "/risk": "Risk management", "/monitoring": "System monitoring" } as Record<string, string>)[path] ?? "Market research";
 }
+

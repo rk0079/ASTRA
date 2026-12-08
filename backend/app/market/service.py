@@ -10,6 +10,7 @@ from datetime import datetime, time as clock_time, timedelta, timezone
 from typing import Any, Iterable
 
 from app.market.indicators import calculate_indicators
+from app.market.fundamentals import fundamental_review_status, withhold_directional_signals
 from app.market.models import Candle, CandleBatch, Instrument, QualityReport
 from app.market.provider import MARKET_TIMEZONE, MockMarketDataProvider, SUPPORTED_INTERVALS, MarketDataProvider
 from app.market.quality import normalize_and_validate
@@ -115,6 +116,7 @@ class MarketDataService:
         self,
         instruments: Iterable[Instrument],
         *,
+        fundamental_reviews: dict[tuple[str, str], dict[str, Any]] | None = None,
         interval: str = "1d",
         capital: float = 0.0,
         current_exposure: float = 0.0,
@@ -160,7 +162,9 @@ class MarketDataService:
                 retrieved_at=datetime.fromisoformat(market["retrieved_at"].replace("Z", "+00:00")),
                 simulated=market["simulated"],
             )
-            signals = generate_signals(instrument, batch, candles, indicators, quality)
+            technical_signals = generate_signals(instrument, batch, candles, indicators, quality)
+            review = (fundamental_reviews or {}).get((instrument.symbol.upper(), instrument.exchange.upper()))
+            signals = withhold_directional_signals(technical_signals, review)
             risk_checks = [
                 {
                     "signal_id": signal["id"],
@@ -218,6 +222,10 @@ class MarketDataService:
                 else "Licensed provider data; no live execution"
             ),
             "session": session,
+            "fundamental_review": fundamental_review_status(
+                fundamental_reviews,
+                (instrument.to_dict() for instrument in selected),
+            ),
             "scanned_at": datetime.now(timezone.utc).isoformat(),
             "rows": rows,
         }
@@ -352,4 +360,5 @@ def _ema_alignment(indicators: dict[str, Any]) -> str:
     if any(value is None for value in values):
         return "warming_up"
     return "bullish" if values[0] > values[1] > values[2] > values[3] else "bearish" if values[0] < values[1] < values[2] < values[3] else "mixed"
+
 

@@ -31,6 +31,7 @@ import {
 import { getSystemStatus, type SystemStatus } from "./api";
 import { supabase, supabaseConfigured } from "./lib/supabase";
 import { isPhase2Section, MarketWorkspace } from "./features/market/MarketWorkspace";
+import { FundamentalsWorkspace } from "./features/fundamentals/FundamentalsWorkspace";
 
 const navItems = [
   { label: "Dashboard", path: "/", phase: 1, icon: LayoutDashboard },
@@ -67,7 +68,6 @@ const moduleCopy: Record<string, string> = {
   "/signals": "Signals remain unavailable until data, validation and deterministic risk gates are implemented.",
   "/research": "Company research requires dated exchange filings and licensed financial data.",
   "/technical": "Indicator and chart panels are planned for Phase 3.",
-  "/fundamentals": "Statements, ratios and valuation workspaces are planned for Phase 4.",
   "/forecasts": "Price forecasts are suppressed until each horizon passes out-of-sample validation.",
   "/probabilities": "Calibrated probability analysis is planned for Phase 7. No probabilities are fabricated.",
   "/institutional": "Only sourced public disclosures and licensed market-depth data will be shown here.",
@@ -169,8 +169,9 @@ function App() {
 
         <Routes>
           <Route path="/" element={<MarketWorkspace section="/" />} />
+          <Route path="/fundamentals" element={<FundamentalsWorkspace />} />
           <Route path="/settings" element={<SettingsPage userEmail={userEmail} userId={userId} onSignOut={signOut} />} />
-          {navItems.filter((item) => item.path !== "/" && item.path !== "/settings").map((item) => (
+          {navItems.filter((item) => item.path !== "/" && item.path !== "/settings" && item.path !== "/fundamentals").map((item) => (
             <Route key={item.path} path={item.path} element={isPhase2Section(item.path) ? <MarketWorkspace section={item.path} /> : <ModulePage title={item.label} phase={item.phase} description={moduleCopy[item.path]} />} />
           ))}
           <Route path="*" element={<MarketWorkspace section="/" />} />
@@ -238,3 +239,4 @@ function SettingsPage({ userEmail, userId, onSignOut }: { userEmail: string | nu
 }
 
 export default App;
+
