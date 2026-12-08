@@ -14,7 +14,7 @@ from app.market_contracts import market_overview_payload, system_status_payload
 from app.market.risk import RiskSettings, market_session_status
 from app.market.service import DEMO_INSTRUMENTS, MarketDataService, normalize_instrument
 from app.market.strategies import STRATEGY_CATALOG
-from app.market.upstox import INSTRUMENT_KEY_RE, UpstoxMarketDataProvider, extract_live_update, search_upstox_instruments
+from app.market.upstox import INSTRUMENT_KEY_RE, UpstoxAPIError, UpstoxMarketDataProvider, extract_live_update, search_upstox_instruments
 from app.settings import Settings
 
 settings = Settings.from_environment()
@@ -237,6 +237,19 @@ def market_search(
         return {"provider": "upstox", "instruments": instruments}
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except UpstoxAPIError as error:
+        details = []
+        if error.status_code is not None:
+            details.append(f"HTTP {error.status_code}")
+        if error.error_code:
+            details.append(f"Upstox code {error.error_code}")
+        if error.error_code == "UDAPI100058":
+            detail = "Upstox reports no active segments. Re-enable a segment in the Upstox app or website."
+        elif details:
+            detail = f"Upstox instrument search failed ({'; '.join(details)})."
+        else:
+            detail = "Upstox instrument search is unavailable. Check the account and token, then retry."
+        raise HTTPException(status_code=503, detail=detail) from error
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail="Upstox instrument search failed") from error
 
