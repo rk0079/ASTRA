@@ -36,6 +36,7 @@ export interface Instrument {
   exchange: string;
   provider_symbol?: string;
   instrument_token?: string | null;
+  isin?: string | null;
   source?: string;
   source_as_of?: string | null;
 }
@@ -48,8 +49,9 @@ export interface Signal {
   strategy_name: string;
   direction: "BULLISH" | "BEARISH" | "HOLD" | "NO_TRADE";
   technical_direction?: "BULLISH" | "BEARISH" | "HOLD" | "NO_TRADE";
-  fundamental_status?: "pending" | "complete";
-  fundamental_bias?: "pending" | "positive" | "neutral" | "negative";
+  fundamental_status?: "pending" | "partial" | "complete" | "unavailable";
+  fundamental_bias?: "pending" | "incomplete" | "positive" | "neutral" | "negative";
+  fundamental_coverage?: number;
   entry_reference: number | null;
   stop_reference: number | null;
   target_reference: number | null;
@@ -88,6 +90,55 @@ export interface ScanRow {
   provider: string;
   signals: Signal[];
   risk_checks: RiskCheck[];
+  fundamental_summary: FundamentalSummary;
+}
+
+export interface FundamentalSummary {
+  state: "pending" | "partial" | "complete" | "unavailable";
+  completed_checks: number;
+  total_checks: number;
+  coverage_percent: number;
+  bias: "pending" | "incomplete" | "positive" | "neutral" | "negative";
+  signal_gate: string;
+  missing_checks: string[];
+  message: string;
+}
+
+export interface FundamentalMetric {
+  label: string;
+  value: number | string | null;
+  unit?: string;
+  period?: string | null;
+  sector_value?: number | string | null;
+  source_endpoint?: string;
+}
+
+export interface FundamentalSection {
+  id: string;
+  label: string;
+  state: "partial" | "complete" | "unavailable";
+  assessment: string;
+  gaps: string[];
+  evidence_source: string;
+  findings: string[];
+}
+
+export interface FundamentalReport {
+  instrument: Instrument;
+  provider: string;
+  retrieved_at: string | null;
+  reporting_basis: string;
+  provider_notice: string;
+  company_profile: string | null;
+  sector: string | null;
+  summary: FundamentalSummary;
+  sections: FundamentalSection[];
+  metrics: FundamentalMetric[];
+  findings: string[];
+  corporate_actions: { name: string; date: string | null; amount: number | string | null; ratio: string | null; details: { name?: string; value?: string }[] }[];
+  competitors: { instrument_key?: string; company_profile?: string; sector?: string }[];
+  endpoint_status: Record<string, { state: string; reason: string | null; source_url: string | null }>;
+  sources: Record<string, string>;
 }
 
 export interface ScannerResponse {
@@ -99,10 +150,10 @@ export interface ScannerResponse {
   session: { state: string; reason: string | null };
   fundamental_review: {
     state: "pending" | "partial" | "complete";
-    source: "official_filings";
+    source: "upstox_fundamentals_api";
     complete: boolean;
     required_checks: { id: string; label: string }[];
-    items: { symbol: string; exchange: string; state: "pending" | "complete"; bias: "pending" | "positive" | "neutral" | "negative"; positive_count: number; negative_count: number; neutral_count: number; verified_at: string | null }[];
+    items: { symbol: string; exchange: string; isin: string | null; state: "pending" | "partial" | "complete" | "unavailable"; bias: "pending" | "incomplete" | "positive" | "neutral" | "negative"; completed_checks: number; total_checks: number; coverage_percent: number; retrieved_at: string | null; signal_gate: string; message: string }[];
     message: string;
   };
   scanned_at: string;
@@ -218,6 +269,17 @@ export const searchUpstoxInstruments = (query: string, exchange: string) => {
   const params = new URLSearchParams({ query, exchange });
   return request<{ provider: "upstox"; instruments: Instrument[] }>(`/api/v1/market/search?${params}`);
 };
+export const getFundamentals = (instrument: Instrument, refresh = false) => {
+  const isin = instrument.isin ?? instrument.provider_symbol?.split("|")[1];
+  if (!isin || !/^[A-Z]{2}[A-Z0-9]{10}$/i.test(isin)) throw new Error("This instrument does not have a company ISIN for fundamental analysis.");
+  const params = new URLSearchParams({
+    symbol: instrument.symbol,
+    name: instrument.name,
+    exchange: instrument.exchange,
+  });
+  if (refresh) params.set("refresh", "true");
+  return request<FundamentalReport>(`/api/v1/market/fundamentals/${encodeURIComponent(isin)}?${params}`);
+};
 export async function openMarketStream(instrumentKey: string): Promise<WebSocket> {
   if (!supabase) throw new Error("Sign in to your ASTRA account to open the personal market feed");
   const { data } = await supabase.auth.getSession();
@@ -248,5 +310,4 @@ export const validateInstruments = (instruments: Instrument[]) => request<{
   instruments: Instrument[];
   provenance_note: string;
 }>("/api/v1/market/instruments/validate", { method: "POST", body: JSON.stringify({ instruments }) });
-
 

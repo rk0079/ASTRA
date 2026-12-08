@@ -239,4 +239,3 @@ function SettingsPage({ userEmail, userId, onSignOut }: { userEmail: string | nu
 }
 
 export default App;
-

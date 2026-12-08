@@ -178,4 +178,3 @@ comment on table public.fundamental_reviews is
   'User-verified fundamental checklist. A review completes only when all required checks cite extracted, user-confirmed official filings.';
 
 commit;
-

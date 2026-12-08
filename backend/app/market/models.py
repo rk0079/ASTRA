@@ -15,6 +15,7 @@ class Instrument:
     exchange: str
     provider_symbol: str | None = None
     instrument_token: str | None = None
+    isin: str | None = None
     source: str = "user-entered"
     source_as_of: str | None = None
 
@@ -25,6 +26,7 @@ class Instrument:
             "exchange": self.exchange,
             "provider_symbol": self.provider_symbol or self.symbol,
             "instrument_token": self.instrument_token,
+            "isin": self.isin,
             "source": self.source,
             "source_as_of": self.source_as_of,
         }

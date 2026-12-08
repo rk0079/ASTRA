@@ -99,7 +99,7 @@ class UpstoxMarketDataProvider:
         )
 
 
-def search_upstox_instruments(access_token: str, query: str, exchange: str = "NSE") -> list[dict[str, str]]:
+def search_upstox_instruments(access_token: str, query: str, exchange: str = "NSE") -> list[dict[str, str | None]]:
     """Return a small, filtered equity/index universe from Upstox instrument search."""
     clean_query = query.strip()
     clean_exchange = exchange.strip().upper()
@@ -115,7 +115,7 @@ def search_upstox_instruments(access_token: str, query: str, exchange: str = "NS
         "records": 30,
     })
     payload = _upstox_get(access_token, f"/v2/instruments/search?{query_string}")
-    results: list[dict[str, str]] = []
+    results: list[dict[str, str | None]] = []
     for item in payload.get("data", []):
         segment = str(item.get("segment", ""))
         key = str(item.get("instrument_key", ""))
@@ -131,6 +131,7 @@ def search_upstox_instruments(access_token: str, query: str, exchange: str = "NS
             "exchange": clean_exchange,
             "provider_symbol": key,
             "instrument_token": key,
+            "isin": str(item.get("isin") or "").strip().upper() or None,
             "source": "Upstox instrument search",
         })
     return results

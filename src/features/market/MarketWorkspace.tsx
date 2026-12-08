@@ -266,7 +266,7 @@ export function MarketWorkspace({ section }: { section: string }) {
   }), [scan, search, exchangeFilter]);
   const signals = useMemo(() => (scan?.rows ?? []).flatMap((row) => row.signals.filter((signal) => enabledStrategies.includes(signal.strategy_key))), [scan, enabledStrategies]);
   const actionable = signals.filter((signal) => signal.direction === "BULLISH" || signal.direction === "BEARISH");
-  const pendingTechnicalSetups = signals.filter((signal) => signal.direction === "NO_TRADE" && signal.fundamental_status === "pending" && (signal.technical_direction === "BULLISH" || signal.technical_direction === "BEARISH"));
+  const pendingTechnicalSetups = signals.filter((signal) => signal.direction === "NO_TRADE" && signal.fundamental_status !== "complete" && (signal.technical_direction === "BULLISH" || signal.technical_direction === "BEARISH"));
   const nonAlignedSetups = signals.filter((signal) => signal.direction === "NO_TRADE" && signal.fundamental_status === "complete" && (signal.technical_direction === "BULLISH" || signal.technical_direction === "BEARISH"));
   const eligibleCount = (scan?.rows ?? []).flatMap((row) => row.risk_checks).filter((check) => check.eligible).length;
   const title = section === "/" ? "Signal dashboard" : sectionTitle(section);
@@ -350,7 +350,7 @@ export function MarketWorkspace({ section }: { section: string }) {
     </section>
 
     {error && <div className="workspace-alert" role="status"><AlertTriangle size={15} />{error}</div>}
-    {(scan?.fundamental_review.state ?? "pending") !== "complete" && <div className="workspace-alert fundamental-gate-alert" role="status"><AlertTriangle size={15} /><span><strong>FUNDAMENTAL REVIEW INCOMPLETE.</strong> {scan?.fundamental_review.message ?? "Buy/Sell signals stay blocked until all nine official-filing checks are verified for the scanned companies."} Technical setups are research evidence only.</span></div>}
+    {(scan?.fundamental_review.state ?? "pending") !== "complete" && <div className="workspace-alert fundamental-gate-alert" role="status"><AlertTriangle size={15} /><span><strong>AUTOMATIC FUNDAMENTAL CHECK INCOMPLETE.</strong> {scan?.fundamental_review.message ?? "ASTRA retrieves available Upstox fundamentals automatically. Final Buy/Sell signals stay blocked when required evidence is unavailable."} Technical setups are research evidence only.</span></div>}
     <section className="workspace-stats">
       <Metric label="Watchlist" value={String(watchlist.length)} detail="user declared" icon={<Search size={16} />} />
       <Metric label={marketIsSimulated ? "Simulated instruments" : "Watchlist instruments"} value={String(scan?.rows.length ?? 0)} detail={`${scan?.interval ?? interval} candles`} icon={<BarChart3 size={16} />} />
@@ -459,6 +459,7 @@ function ScannerTableRow({ row, selected, enabledStrategies, onSelect }: { row: 
 
 function signalOutcomeLabel(signal: Signal) {
   if (signal.fundamental_status === "pending" && (signal.technical_direction === "BULLISH" || signal.technical_direction === "BEARISH")) return "FUNDAMENTALS PENDING";
+  if ((signal.fundamental_status === "partial" || signal.fundamental_status === "unavailable") && (signal.technical_direction === "BULLISH" || signal.technical_direction === "BEARISH")) return "FUNDAMENTALS INCOMPLETE";
   if (signal.direction === "NO_TRADE" && signal.fundamental_status === "complete" && signal.fundamental_bias === "neutral") return "FUNDAMENTALS NEUTRAL";
   if (signal.direction === "NO_TRADE" && signal.fundamental_status === "complete" && (signal.technical_direction === "BULLISH" || signal.technical_direction === "BEARISH")) return "FUNDAMENTALS CONFLICT";
   return signal.direction.replace("_", " ");
@@ -717,4 +718,3 @@ function errorText(value: unknown) { return value instanceof Error ? value.messa
 function sectionTitle(path: string) {
   return ({ "/market": "Market intelligence", "/scanner": "Stock scanner", "/signals": "Signal centre", "/technical": "Technical analysis", "/quant": "Quantitative lab", "/strategies": "Strategy laboratory", "/paper-trading": "Paper trading", "/portfolio": "Portfolio", "/risk": "Risk management", "/monitoring": "System monitoring" } as Record<string, string>)[path] ?? "Market research";
 }
-

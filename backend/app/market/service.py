@@ -10,7 +10,7 @@ from datetime import datetime, time as clock_time, timedelta, timezone
 from typing import Any, Iterable
 
 from app.market.indicators import calculate_indicators
-from app.market.fundamentals import fundamental_review_status, withhold_directional_signals
+from app.market.fundamentals import fundamental_coverage_status, withhold_directional_signals
 from app.market.models import Candle, CandleBatch, Instrument, QualityReport
 from app.market.provider import MARKET_TIMEZONE, MockMarketDataProvider, SUPPORTED_INTERVALS, MarketDataProvider
 from app.market.quality import normalize_and_validate
@@ -116,7 +116,7 @@ class MarketDataService:
         self,
         instruments: Iterable[Instrument],
         *,
-        fundamental_reviews: dict[tuple[str, str], dict[str, Any]] | None = None,
+        fundamental_reports: dict[tuple[str, str], dict[str, Any]] | None = None,
         interval: str = "1d",
         capital: float = 0.0,
         current_exposure: float = 0.0,
@@ -163,8 +163,8 @@ class MarketDataService:
                 simulated=market["simulated"],
             )
             technical_signals = generate_signals(instrument, batch, candles, indicators, quality)
-            review = (fundamental_reviews or {}).get((instrument.symbol.upper(), instrument.exchange.upper()))
-            signals = withhold_directional_signals(technical_signals, review)
+            report = (fundamental_reports or {}).get((instrument.symbol.upper(), instrument.exchange.upper()))
+            signals = withhold_directional_signals(technical_signals, report)
             risk_checks = [
                 {
                     "signal_id": signal["id"],
@@ -208,6 +208,13 @@ class MarketDataService:
                 "provider": market["provider"],
                 "signals": signals,
                 "risk_checks": risk_checks,
+                "fundamental_summary": (report or {}).get("summary", {
+                    "state": "unavailable",
+                    "bias": "incomplete",
+                    "coverage_percent": 0,
+                    "signal_gate": "blocked_incomplete_fundamentals",
+                    "message": "Automatic fundamental data is unavailable for this instrument.",
+                }),
             })
 
         return {
@@ -222,8 +229,8 @@ class MarketDataService:
                 else "Licensed provider data; no live execution"
             ),
             "session": session,
-            "fundamental_review": fundamental_review_status(
-                fundamental_reviews,
+            "fundamental_review": fundamental_coverage_status(
+                fundamental_reports,
                 (instrument.to_dict() for instrument in selected),
             ),
             "scanned_at": datetime.now(timezone.utc).isoformat(),
@@ -263,6 +270,7 @@ def normalize_instrument(
     exchange: str | None = None,
     provider_symbol: str | None = None,
     instrument_token: str | None = None,
+    isin: str | None = None,
     source: str = "user-entered",
     source_as_of: str | None = None,
 ) -> Instrument:
@@ -279,12 +287,20 @@ def normalize_instrument(
             datetime.strptime(source_as_of, "%Y-%m-%d")
         except ValueError as error:
             raise ValueError("source_as_of must use YYYY-MM-DD format") from error
+    normalized_isin = isin.strip().upper() if isin and isin.strip() else None
+    if normalized_isin is None and provider_symbol:
+        candidate = provider_symbol.strip().split("|", 1)[-1].upper()
+        if re.fullmatch(r"[A-Z]{2}[A-Z0-9]{10}", candidate):
+            normalized_isin = candidate
+    if normalized_isin is not None and not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{10}", normalized_isin):
+        raise ValueError("isin must be a 12-character ISIN")
     return Instrument(
         symbol=normalized_symbol,
         name=(name or normalized_symbol).strip(),
         exchange=normalized_exchange,
         provider_symbol=(provider_symbol or normalized_symbol).strip(),
         instrument_token=(instrument_token.strip() if instrument_token else None),
+        isin=normalized_isin,
         source=(source.strip()[:120] or "user-entered"),
         source_as_of=source_as_of,
     )
@@ -360,5 +376,4 @@ def _ema_alignment(indicators: dict[str, Any]) -> str:
     if any(value is None for value in values):
         return "warming_up"
     return "bullish" if values[0] > values[1] > values[2] > values[3] else "bearish" if values[0] < values[1] < values[2] < values[3] else "mixed"
-
 

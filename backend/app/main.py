@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import threading
 from datetime import datetime
 
@@ -13,7 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.market.analysis import AnalysisContext, UnconfiguredAnalysisProvider
 from app.market_contracts import market_overview_payload, system_status_payload
 from app.market.risk import RiskSettings, market_session_status
-from app.market.fundamentals import validate_review_row
+from app.market.fundamentals import analyze_fundamentals
+from app.market.fundamentals_provider import fetch_upstox_fundamentals
 from app.market.service import DEMO_INSTRUMENTS, MarketDataService, normalize_instrument
 from app.market.strategies import STRATEGY_CATALOG
 from app.market.upstox import INSTRUMENT_KEY_RE, UpstoxAPIError, UpstoxMarketDataProvider, extract_live_update, search_upstox_instruments
@@ -21,6 +23,7 @@ from app.settings import Settings
 
 settings = Settings.from_environment()
 logger = logging.getLogger("astra.api")
+MAX_AUTOMATIC_FUNDAMENTAL_LOOKUPS = 20
 market_provider = UpstoxMarketDataProvider(settings.upstox_access_token) if settings.upstox_configured else None
 market_service = MarketDataService(provider=market_provider) if market_provider else MarketDataService()
 analysis_provider = UnconfiguredAnalysisProvider()
@@ -70,44 +73,33 @@ async def _verify_market_owner_token(access_token: str) -> dict:
     return user
 
 
-async def _load_fundamental_reviews(access_token: str) -> dict[tuple[str, str], dict]:
-    """Read only the signed-in user's filings/reviews through Supabase RLS."""
-    if not settings.supabase_url or not settings.supabase_publishable_key:
-        return {}
-    headers = {
-        "apikey": settings.supabase_publishable_key,
-        "Authorization": f"Bearer {access_token}",
-        "Accept": "application/json",
-    }
-    rest_url = f"{settings.supabase_url.rstrip('/')}/rest/v1"
-    try:
-        async with httpx.AsyncClient(timeout=8) as client:
-            reviews_response = await client.get(
-                f"{rest_url}/fundamental_reviews",
-                params={"select": "symbol,exchange,review_state,checks,verified_at"},
-                headers=headers,
-            )
-            filings_response = await client.get(
-                f"{rest_url}/fundamental_filings",
-                params={"select": "id,symbol,exchange,extraction_status,official_source_confirmed"},
-                headers=headers,
-            )
-        reviews_response.raise_for_status()
-        filings_response.raise_for_status()
-        review_rows = reviews_response.json()
-        filing_rows = filings_response.json()
-        if not isinstance(review_rows, list) or not isinstance(filing_rows, list):
-            raise ValueError("Unexpected Supabase response shape")
-        result: dict[tuple[str, str], dict] = {}
-        for row in review_rows:
-            if not isinstance(row, dict):
-                continue
-            review = validate_review_row(row, filing_rows)
-            result[(review["symbol"], review["exchange"])] = review
-        return result
-    except (httpx.HTTPError, ValueError, TypeError) as error:
-        logger.warning("fundamental review lookup failed (%s); directional signals remain blocked", type(error).__name__)
-        return {}
+async def _load_fundamentals_for_instruments(instruments) -> dict[tuple[str, str], dict]:
+    """Automatically retrieve fundamentals for the signed-in owner's watchlist."""
+    semaphore = asyncio.Semaphore(5)
+    unique_instruments = list({
+        instrument.isin: instrument
+        for instrument in instruments
+        if instrument.isin and instrument.provider_symbol
+    }.values())[:MAX_AUTOMATIC_FUNDAMENTAL_LOOKUPS]
+
+    async def load_one(instrument):
+        if not instrument.isin or not instrument.provider_symbol:
+            return None
+        try:
+            async with semaphore:
+                payload = await asyncio.to_thread(
+                    fetch_upstox_fundamentals,
+                    settings.upstox_access_token,
+                    instrument.isin,
+                    instrument.provider_symbol,
+                )
+            return (instrument.symbol.upper(), instrument.exchange.upper()), analyze_fundamentals(instrument.to_dict(), payload)
+        except (ValueError, RuntimeError) as error:
+            logger.warning("automatic fundamental retrieval failed symbol=%s error=%s", instrument.symbol, type(error).__name__)
+            return None
+
+    loaded = await asyncio.gather(*(load_one(instrument) for instrument in unique_instruments))
+    return {key: report for item in loaded if item for key, report in [item]}
 
 
 async def _require_upstox_owner_if_enabled(
@@ -154,6 +146,7 @@ class InstrumentInput(BaseModel):
     exchange: str | None = None
     provider_symbol: str | None = Field(default=None, max_length=100)
     instrument_token: str | None = Field(default=None, max_length=100)
+    isin: str | None = Field(default=None, min_length=12, max_length=12)
     source: str = Field(default="user-entered", max_length=120)
     source_as_of: str | None = Field(default=None, max_length=32)
 
@@ -251,25 +244,54 @@ def market_candles(
         raise HTTPException(status_code=503, detail="Market data provider request failed") from error
 
 
+@app.get("/api/v1/market/fundamentals/{isin}", tags=["market"])
+async def market_fundamentals(
+    isin: str,
+    symbol: str = Query(min_length=1, max_length=32),
+    name: str = Query(default="", max_length=160),
+    exchange: str = Query(default="NSE", pattern="^(NSE|BSE)$"),
+    refresh: bool = False,
+    owner: dict | None = Depends(_require_upstox_owner_if_enabled),
+) -> dict:
+    if not settings.upstox_configured:
+        raise HTTPException(status_code=503, detail="Upstox fundamentals are not configured")
+    normalized_isin = isin.strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{10}", normalized_isin):
+        raise HTTPException(status_code=422, detail="A valid 12-character company ISIN is required")
+    instrument_key = f"{exchange}_EQ|{normalized_isin}"
+    try:
+        instrument = normalize_instrument(
+            symbol,
+            name=name or symbol,
+            exchange=exchange,
+            provider_symbol=instrument_key,
+            instrument_token=instrument_key,
+            isin=normalized_isin,
+            source="Upstox instrument search",
+        )
+        payload = await asyncio.to_thread(
+            fetch_upstox_fundamentals,
+            settings.upstox_access_token,
+            normalized_isin,
+            instrument_key,
+            refresh=refresh,
+        )
+        return analyze_fundamentals(instrument.to_dict(), payload)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
 @app.post("/api/v1/market/scanner", tags=["market"])
 async def market_scanner(
     request: ScannerRequest,
-    authorization: str | None = Header(default=None),
     owner: dict | None = Depends(_require_upstox_owner_if_enabled),
 ) -> dict:
     try:
-        access_token = authorization.removeprefix("Bearer ").strip() if authorization and authorization.startswith("Bearer ") else ""
-        if authorization and not access_token:
-            raise HTTPException(status_code=401, detail="Invalid account authorization")
-        if access_token:
-            await _verify_supabase_user_token(access_token)
-            fundamental_reviews = await _load_fundamental_reviews(access_token)
-        else:
-            fundamental_reviews = {}
         instruments = [normalize_instrument(**item.model_dump()) for item in request.instruments]
+        fundamental_reports = await _load_fundamentals_for_instruments(instruments) if settings.upstox_configured else {}
         return market_service.scan(
             instruments,
-            fundamental_reviews=fundamental_reviews,
+            fundamental_reports=fundamental_reports,
             interval=request.interval,
             capital=request.capital,
             current_exposure=request.current_exposure,
@@ -453,5 +475,4 @@ def explain_research_context(request: AnalysisRequest) -> dict:
         data_timestamp=request.data_timestamp,
         evidence=tuple(request.evidence),
     ))
-
 
