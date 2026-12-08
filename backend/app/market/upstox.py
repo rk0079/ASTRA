@@ -25,6 +25,15 @@ INTERVAL_PATHS = {
 }
 
 
+class UpstoxAPIError(RuntimeError):
+    """Safe upstream failure metadata; never retains response text or credentials."""
+
+    def __init__(self, status_code: int | None = None, error_code: str | None = None) -> None:
+        self.status_code = status_code
+        self.error_code = error_code
+        super().__init__("Upstox market-data request failed")
+
+
 class UpstoxMarketDataProvider:
     """Uses the owner's Upstox token. Never returns simulated values."""
 
@@ -176,6 +185,7 @@ def _upstox_get(access_token: str, path: str) -> dict[str, Any]:
     request = Request(
         UPSTOX_API + path,
         headers={
+            "Content-Type": "application/json",
             "Accept": "application/json",
             "Authorization": f"Bearer {access_token}",
         },
@@ -184,12 +194,34 @@ def _upstox_get(access_token: str, path: str) -> dict[str, Any]:
     try:
         with urlopen(request, timeout=12) as response:
             payload = json.loads(response.read().decode("utf-8"))
-    except (HTTPError, URLError, TimeoutError, OSError, ValueError) as error:
-        # Do not include request headers or the upstream response body in logs/errors.
-        raise RuntimeError("Upstox market-data request failed") from error
+    except HTTPError as error:
+        error_code = None
+        try:
+            error_payload = json.loads(error.read(16_384).decode("utf-8"))
+            error_code = _upstox_error_code(error_payload)
+        except (OSError, UnicodeDecodeError, ValueError):
+            pass
+        # Retain only the HTTP status and provider error code, never body text or headers.
+        raise UpstoxAPIError(status_code=error.code, error_code=error_code) from None
+    except (URLError, TimeoutError, OSError, ValueError):
+        raise UpstoxAPIError() from None
     if not isinstance(payload, dict) or payload.get("status") != "success":
-        raise RuntimeError("Upstox market-data response was not successful")
+        raise UpstoxAPIError(error_code=_upstox_error_code(payload))
     return payload
+
+
+def _upstox_error_code(payload: Any) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    errors = payload.get("errors")
+    if isinstance(errors, list):
+        for item in errors:
+            if isinstance(item, dict):
+                code = item.get("errorCode") or item.get("error_code") or item.get("code")
+                if code is not None:
+                    return str(code)[:80]
+    code = payload.get("errorCode") or payload.get("error_code") or payload.get("code")
+    return str(code)[:80] if code is not None else None
 
 
 def _candle_from_row(row: list[Any], interval: str, *, complete: bool) -> Candle:
