@@ -4,7 +4,11 @@
 
 The central decision API combines the selected instrument, candle validation, Upstox fundamentals coverage, and existing rule evidence. It returns a typed response containing the verdict, evidence, missing checks, source references, data-quality state, timeframe, and model version.
 
-The current verdict is deliberately `INSUFFICIENT DATA` whenever any required evidence or a validated scoring input is missing. The response includes a plain-language `suggested_action`; while blocked, it instructs the user to wait for required evidence and does not produce trade levels. ASTRA now automatically requests market-wide FII and DII cash-flow history and, where Upstox returns it, the selected stock's current-month option chain. These values are shown as evidence only; market-wide flows are not stock-specific, and option open interest is not a standalone signal. Stock-specific delivery evidence; market breadth and sector/macro alignment; audit, governance, promoter pledge, and business-quality checks; and a combined model validated out of sample remain unavailable. The service therefore returns no overall decision score, price targets, stop loss, risk/reward, or forecast probabilities. A technical rule score is evidence of a rule match, not a probability of profit and not the central decision score.
+The current verdict is deliberately `INSUFFICIENT DATA` whenever any required evidence or a validated scoring input is missing. The response includes a plain-language `suggested_action`; while blocked, it does not return an overall trade plan. ASTRA separately returns a `technical_scenario` for research display when market candles pass quality checks. This scenario is segregated from the gated signal and risk path. It does not change the verdict, populate the top-level `entry_zone`, `targets`, or `stop_loss`, or enable order placement.
+
+The technical scenario uses the latest completed candle as its reference, ATR(14) for mechanical target bands (±1.5 ATR and ±3 ATR), and a 1.5 ATR adverse move as the scenario invalidation level. These are conditional chart levels, not analyst price targets, guaranteed highs/lows, or a prediction horizon. The breakout panel uses the prior 20 completed candles (excluding the current candle): a close outside that range is marked triggered; a level within 0.5 ATR is marked near; otherwise it is not triggered. Relative volume of at least 1.5x is shown as the confirmation rule. ASTRA does not show a breakout percentage because the event model has not passed walk-forward calibration. Rule matches and ATR distances are not probabilities of profit.
+
+ASTRA automatically requests market-wide FII and DII cash-flow history and, where Upstox returns it, the selected stock's current-month option chain. These values are shown as evidence only; market-wide flows are not stock-specific, and option open interest is not a standalone signal. Stock-specific delivery evidence; market breadth and sector/macro alignment; audit, governance, promoter pledge, and business-quality checks; and a combined model validated out of sample remain unavailable. ASTRA therefore returns no overall decision score, final Buy/Sell verdict, or forecast probabilities while those gates are open. A technical rule score is evidence of a rule match, not the central decision score.
 
 ## Candidate scoring framework and current status
 
@@ -29,7 +33,7 @@ Candidate score bands are `STRONG BUY` at 80–100, `BUY` at 65–79, `WAIT` at 
 3. Store a versioned configuration containing weights, thresholds, risk overrides, and missing-data behavior.
 4. Validate thresholds and directional outcomes on point-in-time, walk-forward, out-of-sample data, including transaction costs and survivorship controls.
 5. Report sample size, calibration/error measures, benchmark comparisons, and drift checks. Do not call a decision score a probability of profit.
-6. Permit entry, target, stop, and size fields only when the decision passes the market-quality, fundamental, suitability, session, and risk gates.
+6. Keep overall entry, target, stop, and size fields empty unless the decision passes the market-quality, fundamental, suitability, session, and risk gates. Any separately displayed technical scenario must remain visibly labeled research-only and must not enter the risk/order path.
 
 ## Response and audit fields
 

@@ -353,6 +353,21 @@ def withhold_directional_signals(
             and ((technical_direction == "BULLISH" and fundamental_bias == "positive")
                  or (technical_direction == "BEARISH" and fundamental_bias == "negative"))
         )
+        # Preserve a clearly segregated technical scenario for research display.
+        # The gated signal itself remains NO_TRADE and its action fields stay empty,
+        # so this can never pass through to the paper/live risk path as an order.
+        if technical_direction in {"BULLISH", "BEARISH"}:
+            item["technical_scenario"] = {
+                "direction": technical_direction,
+                "entry_reference": item.get("entry_reference"),
+                "stop_reference": item.get("stop_reference"),
+                "target_reference": item.get("target_reference"),
+                "risk_reward_ratio": item.get("risk_reward_ratio"),
+                "strategy_name": item.get("strategy_name"),
+                "explanation": item.get("explanation"),
+                "indicator_values": dict(item.get("indicator_values", {})),
+                "signal_timestamp": item.get("signal_timestamp"),
+            }
         if technical_direction in {"BULLISH", "BEARISH"} and not aligned:
             item["direction"] = "NO_TRADE"
             item["entry_reference"] = None

@@ -172,6 +172,22 @@ export interface StockDecision {
   positive_factors: string[];
   negative_factors: string[];
   missing_evidence: string[];
+  technical_scenario?: {
+    state: "available" | "watching" | "unavailable";
+    direction: "BULLISH" | "BEARISH" | "MIXED" | "NONE";
+    evidence_count: number;
+    entry_reference: number | null;
+    stop_reference: number | null;
+    target_1: number | null;
+    target_2: number | null;
+    risk_reward_to_target_2: number | null;
+    atr14: number | null;
+    method_version: "atr-range-v1";
+    upside_breakout: { state: "confirmed" | "near" | "not_triggered" | "unavailable"; level: number | null; condition: string; relative_volume: number | null; volume_confirmed: boolean | null; probability_percent: number | null; probability_note: string };
+    downside_breakout: { state: "confirmed" | "near" | "not_triggered" | "unavailable"; level: number | null; condition: string; relative_volume: number | null; volume_confirmed: boolean | null; probability_percent: number | null; probability_note: string };
+    explanation: string;
+    limitation: string;
+  };
   entry_zone: { low: number; high: number } | null;
   targets: { target_1?: number; target_2?: number; target_3?: number } | null;
   stop_loss: number | null;

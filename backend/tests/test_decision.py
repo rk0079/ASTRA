@@ -47,7 +47,7 @@ class CentralDecisionTests(unittest.TestCase):
     def test_missing_required_evidence_blocks_verdict_and_trade_plan(self):
         result = build_decision(self.instrument, "swing", self.row, self.partial_report)
         self.assertEqual(result.verdict, "INSUFFICIENT DATA")
-        self.assertIn("Wait for the required", result.suggested_action)
+        self.assertIn("Wait for required", result.suggested_action)
         self.assertIsNone(result.decision_score)
         self.assertIsNone(result.entry_zone)
         self.assertIsNone(result.targets)
@@ -64,6 +64,35 @@ class CentralDecisionTests(unittest.TestCase):
         self.assertTrue(result.data_quality.simulated)
         self.assertIn("Verified exchange market data is unavailable; the selected feed is simulated.", result.missing_evidence)
         self.assertTrue(all(component.score is None for component in result.score_components.values()))
+
+    def test_atr_targets_and_breakout_state_are_research_only_not_a_final_signal(self):
+        scenario_row = {
+            **self.row,
+            "price": 1460.0,
+            "signals": [{
+                "direction": "NO_TRADE",
+                "technical_direction": "BULLISH",
+                "strategy_name": "Volume breakout",
+                "explanation": "Prior resistance was exceeded on elevated volume.",
+                "indicator_values": {
+                    "atr14": 10.0,
+                    "resistance": 1450.0,
+                    "support": 1380.0,
+                    "relative_volume": 1.8,
+                },
+            }],
+        }
+        result = build_decision(self.instrument, "swing", scenario_row, self.partial_report)
+        self.assertEqual(result.verdict, "INSUFFICIENT DATA")
+        self.assertEqual(result.technical_scenario.direction, "BULLISH")
+        self.assertEqual(result.technical_scenario.entry_reference, 1460.0)
+        self.assertEqual(result.technical_scenario.target_1, 1475.0)
+        self.assertEqual(result.technical_scenario.target_2, 1490.0)
+        self.assertEqual(result.technical_scenario.stop_reference, 1445.0)
+        self.assertEqual(result.technical_scenario.upside_breakout.state, "confirmed")
+        self.assertIsNone(result.technical_scenario.upside_breakout.probability_percent)
+        self.assertIsNone(result.targets)
+        self.assertIsNone(result.stop_loss)
 
     def test_price_timeframe_and_source_provenance_are_returned(self):
         result = build_decision(self.instrument, "intraday", self.row, self.partial_report)

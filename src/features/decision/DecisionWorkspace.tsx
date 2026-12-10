@@ -242,6 +242,28 @@ export function DecisionWorkspace() {
         }) : <div className="decision-dimensions-empty">Analysis dimensions will appear here after a stock is selected.</div>}</div><p className="decision-score-footnote">A score is not a probability of profit. ASTRA leaves it blank until the combined scoring model is validated.</p></article>
       </section>
 
+      {decision?.technical_scenario && <section className="decision-scenario-card">
+        <div className="decision-scenario-heading"><div><span className="eyebrow">TECHNICAL SCENARIOS · RESEARCH ONLY</span><h2>Targets and breakout levels</h2></div><span className={`decision-scenario-direction ${decision.technical_scenario.direction.toLowerCase()}`}>{decision.technical_scenario.direction === "NONE" ? "NO DIRECTIONAL SETUP" : decision.technical_scenario.direction}</span></div>
+        <p className="decision-scenario-summary">{decision.technical_scenario.explanation}</p>
+        {(decision.technical_scenario.entry_reference !== null || decision.technical_scenario.target_1 !== null || decision.technical_scenario.stop_reference !== null) ? <div className="decision-scenario-prices">
+          <div><small>Scenario reference</small><strong>{formatScenarioPrice(decision.technical_scenario.entry_reference)}</strong></div>
+          <div><small>First ATR target</small><strong>{formatScenarioPrice(decision.technical_scenario.target_1)}</strong></div>
+          <div><small>Extended ATR target</small><strong>{formatScenarioPrice(decision.technical_scenario.target_2)}</strong></div>
+          <div><small>Scenario invalidation</small><strong>{formatScenarioPrice(decision.technical_scenario.stop_reference)}</strong></div>
+        </div> : <p className="decision-scenario-no-target">No directional technical rule is active, so ASTRA has not set an entry or target.</p>}
+        <div className="decision-breakout-grid">
+          {([["UPSIDE BREAKOUT", decision.technical_scenario.upside_breakout], ["DOWNSIDE BREAK", decision.technical_scenario.downside_breakout]] as const).map(([label, item]) => <article className="decision-breakout-tile" key={label}>
+            <div><strong>{label}</strong><span className={`decision-breakout-state ${item.state}`}>{breakoutStateLabel(item.state)}</span></div>
+            <small>Trigger level</small><strong className="decision-breakout-level">{formatScenarioPrice(item.level)}</strong>
+            <p>{item.condition}</p>
+            <span className="decision-breakout-probability">Volume confirmation: {item.volume_confirmed === null ? "unavailable" : item.volume_confirmed ? "met" : "not met"}</span>
+            <span className="decision-breakout-probability">Breakout chance: {item.probability_percent === null ? "not validated" : `${item.probability_percent.toFixed(1)}%`}</span>
+            <small>{item.probability_note}</small>
+          </article>)}
+        </div>
+        <p className="decision-scenario-limit">{decision.technical_scenario.limitation} {decision.technical_scenario.risk_reward_to_target_2 !== null && `Target 2 scenario is ${decision.technical_scenario.risk_reward_to_target_2.toFixed(1)}R from the reference.`}</p>
+      </section>}
+
       {decision && <section className="decision-explain-grid">
         <article className="decision-explain-card"><span className="eyebrow">WHY ASTRA SAYS THIS</span><h2>What the evidence shows</h2><div className="decision-factor-columns"><div><h3><ArrowUpRight size={15} />Positive evidence</h3>{decision.positive_factors.length ? <ul>{decision.positive_factors.map((factor, index) => <li key={index}>{factor}</li>)}</ul> : <p>No verified positive factor is available yet.</p>}</div><div><h3><ArrowDownRight size={15} />Risks and negatives</h3>{decision.negative_factors.length ? <ul>{decision.negative_factors.map((factor, index) => <li key={index}>{factor}</li>)}</ul> : <p>No verified negative factor is available yet.</p>}</div></div></article>
         <article className="decision-explain-card decision-action-plan"><span className="eyebrow">DECISION QUALITY</span><h2>{decision.missing_evidence.length ? `${decision.missing_evidence.length} checks still open` : "Evidence review"}</h2><p>Entry, target and stop levels appear only when ASTRA has enough validated evidence to support them. No order is submitted.</p><div className="decision-quality-line"><Clock3 size={14} />{decision.data_quality.state === "available" ? "Market series passed basic freshness and quality checks." : "Market data is incomplete, simulated, stale or failed a quality check."}</div></article>
@@ -280,6 +302,8 @@ function readRecent() { const value = readJson<unknown>(RECENT_KEY, []); return 
 function readDecisionCache() { return readJson<Record<string, StockDecision>>(DECISIONS_KEY, {}); }
 function writeJson(key: string, value: unknown) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* local history is optional */ } }
 function formatINR(value: number) { return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(value); }
+function formatScenarioPrice(value: number | null) { return value === null ? "—" : formatINR(value); }
+function breakoutStateLabel(value: string) { return value === "confirmed" ? "TRIGGERED" : value === "near" ? "NEAR LEVEL" : value === "not_triggered" ? "NOT TRIGGERED" : "UNAVAILABLE"; }
 function formatPercent(value: number | null) { return value === null ? "Unavailable" : `${value > 0 ? "+" : ""}${value.toFixed(2)}%`; }
 function changeClass(value: number | null) { return value === null ? "" : value > 0 ? "decision-positive" : value < 0 ? "decision-negative" : ""; }
 function formatTime(value: string | null) { if (!value) return "Unavailable"; const date = new Date(value); return Number.isNaN(date.getTime()) ? "Unavailable" : date.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }); }

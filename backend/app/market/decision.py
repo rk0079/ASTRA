@@ -92,6 +92,37 @@ class DecisionSource(BaseModel):
     reference: str | None = None
 
 
+class BreakoutScenario(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    state: Literal["confirmed", "near", "not_triggered", "unavailable"]
+    level: float | None = None
+    condition: str
+    relative_volume: float | None = None
+    volume_confirmed: bool | None = None
+    probability_percent: float | None = Field(default=None, ge=0, le=100)
+    probability_note: str
+
+
+class TechnicalScenario(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    method_version: Literal["atr-range-v1"] = "atr-range-v1"
+    state: Literal["available", "watching", "unavailable"]
+    direction: Literal["BULLISH", "BEARISH", "MIXED", "NONE"]
+    evidence_count: int = Field(ge=0)
+    entry_reference: float | None = None
+    stop_reference: float | None = None
+    target_1: float | None = None
+    target_2: float | None = None
+    risk_reward_to_target_2: float | None = None
+    atr14: float | None = None
+    upside_breakout: BreakoutScenario
+    downside_breakout: BreakoutScenario
+    explanation: str
+    limitation: str
+
+
 class DecisionResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -111,6 +142,7 @@ class DecisionResponse(BaseModel):
     positive_factors: list[str]
     negative_factors: list[str]
     missing_evidence: list[str]
+    technical_scenario: TechnicalScenario
     entry_zone: dict[str, float] | None = None
     targets: dict[str, float] | None = None
     stop_loss: float | None = None
@@ -169,6 +201,14 @@ def build_decision(
     missing = list(dict.fromkeys(missing))
 
     signals = row.get("signals") if isinstance(row.get("signals"), list) else []
+    technical_scenario = _build_technical_scenario(
+        row=row,
+        signals=signals,
+        usable=usable,
+        stale=stale,
+        simulated=simulated,
+        timeframe=timeframe,
+    )
     technical_directions = {
         str(item.get("technical_direction", item.get("direction", ""))): item
         for item in signals if isinstance(item, dict)
@@ -269,12 +309,12 @@ def build_decision(
         score_components=components,
         explanation=explanation,
         suggested_action=(
-            "Wait for the required market, company, and risk evidence to be verified. "
-            "ASTRA has not issued a Buy or Sell signal, and no trade levels are supported."
+            "Wait for required company and risk evidence to be verified. The technical price scenario below is research context only; ASTRA has not issued an overall Buy or Sell signal."
         ),
         positive_factors=positive,
         negative_factors=negative,
         missing_evidence=missing,
+        technical_scenario=technical_scenario,
         entry_zone=None,
         targets=None,
         stop_loss=None,
@@ -299,3 +339,119 @@ def build_decision(
         model_version=DECISION_MODEL_CONFIG["version"],
         validation_status=status,
     )
+
+
+def _build_technical_scenario(
+    *,
+    row: dict[str, Any],
+    signals: list[Any],
+    usable: bool,
+    stale: bool,
+    simulated: bool,
+    timeframe: Timeframe,
+) -> TechnicalScenario:
+    """Describe ATR price paths and breakout triggers without issuing a trade verdict."""
+    probability_note = "No calibrated, walk-forward-tested breakout probability is available; ASTRA will not guess a percentage."
+    direction_items = [
+        item for item in signals
+        if isinstance(item, dict)
+        and item.get("technical_direction", item.get("direction")) in {"BULLISH", "BEARISH"}
+    ]
+    bullish_count = sum(1 for item in direction_items if item.get("technical_direction", item.get("direction")) == "BULLISH")
+    bearish_count = sum(1 for item in direction_items if item.get("technical_direction", item.get("direction")) == "BEARISH")
+    direction: Literal["BULLISH", "BEARISH", "MIXED", "NONE"] = (
+        "BULLISH" if bullish_count > bearish_count else "BEARISH" if bearish_count > bullish_count
+        else "MIXED" if bullish_count else "NONE"
+    )
+    indicator_values: dict[str, Any] = {}
+    for item in signals:
+        if isinstance(item, dict) and isinstance(item.get("indicator_values"), dict):
+            indicator_values = item["indicator_values"]
+            break
+    price = _finite_positive(row.get("price"))
+    atr_value = _finite_positive(indicator_values.get("atr14"))
+    resistance = _finite_positive(indicator_values.get("resistance"))
+    support = _finite_positive(indicator_values.get("support"))
+    relative_volume = _finite_positive(indicator_values.get("relative_volume"))
+    data_ready = usable and not stale and not simulated and price is not None
+
+    def breakout(level: float | None, side: Literal["up", "down"]) -> BreakoutScenario:
+        if not data_ready or level is None or atr_value is None:
+            return BreakoutScenario(
+                state="unavailable", level=level,
+                condition="A fresh, validated price, ATR, and prior range level are required.",
+                relative_volume=relative_volume,
+                volume_confirmed=(relative_volume >= 1.5) if relative_volume is not None else None,
+                probability_percent=None,
+                probability_note=probability_note,
+            )
+        confirmed = price > level if side == "up" else price < level
+        gap = max(0.0, level - price) if side == "up" else max(0.0, price - level)
+        near = not confirmed and gap <= 0.5 * atr_value
+        if confirmed:
+            state = "confirmed"
+            volume_label = "met" if relative_volume is not None and relative_volume >= 1.5 else "not met" if relative_volume is not None else "unavailable"
+            condition = f"The latest completed candle closed beyond the prior 20-candle {'resistance' if side == 'up' else 'support'} level; 1.5x volume confirmation is {volume_label}."
+        elif near:
+            state = "near"
+            condition = f"Watch for a completed-candle close {'above' if side == 'up' else 'below'} {level:.2f}; 1.5x relative volume is the confirmation rule."
+        else:
+            state = "not_triggered"
+            condition = f"A close {'above' if side == 'up' else 'below'} {level:.2f} is needed; the range break has not triggered."
+        return BreakoutScenario(
+            state=state, level=level, condition=condition,
+            relative_volume=relative_volume,
+            volume_confirmed=(relative_volume >= 1.5) if relative_volume is not None else None,
+            probability_percent=None,
+            probability_note=probability_note,
+        )
+
+    upside = breakout(resistance, "up")
+    downside = breakout(support, "down")
+    if not data_ready or atr_value is None:
+        return TechnicalScenario(
+            state="unavailable", direction="NONE", evidence_count=0,
+            atr14=atr_value, upside_breakout=upside, downside_breakout=downside,
+            explanation="No price projection is available until fresh, non-simulated candles pass validation.",
+            limitation="Technical scenarios are research context only and never bypass ASTRA's fundamental Buy/Sell gate.",
+        )
+
+    distance = 1.5 * atr_value
+    entry = stop = target_1 = target_2 = reward_risk = None
+    if direction in {"BULLISH", "BEARISH"} and direction_items and atr_value > 0:
+        if direction == "BULLISH":
+            proposed_stop, proposed_target_1, proposed_target_2 = price - distance, price + distance, price + 3.0 * atr_value
+        else:
+            proposed_stop, proposed_target_1, proposed_target_2 = price + distance, price - distance, price - 3.0 * atr_value
+        if proposed_stop > 0 and proposed_target_1 > 0 and proposed_target_2 > 0:
+            entry, stop, target_1, target_2 = price, proposed_stop, proposed_target_1, proposed_target_2
+            reward_risk = abs(target_2 - entry) / abs(entry - stop)
+
+    scenario_state: Literal["available", "watching"] = "available" if entry is not None else "watching"
+    if direction == "MIXED":
+        explanation = "Technical rules are split between up and down signals. ASTRA has no single-direction price path."
+    elif direction == "NONE":
+        explanation = "No directional technical rule is active. Use the prior 20-candle levels as conditional breakout triggers."
+    elif scenario_state == "available":
+        explanation = f"{direction.title()} technical evidence gives ATR-based scenario levels for the selected {timeframe.replace('_', ' ')} review."
+    elif direction in {"BULLISH", "BEARISH"}:
+        explanation = "A technical direction exists, but the ATR levels would imply a nonpositive price. ASTRA has withheld those levels."
+    else:
+        explanation = "Technical rules are split or no directional rule has triggered; no single-direction price path is shown."
+    return TechnicalScenario(
+        state=scenario_state, direction=direction, evidence_count=len(direction_items),
+        entry_reference=entry, stop_reference=stop, target_1=target_1, target_2=target_2,
+        risk_reward_to_target_2=reward_risk, atr14=atr_value,
+        upside_breakout=upside, downside_breakout=downside,
+        explanation=explanation,
+        limitation=(
+            "ATR targets are mechanical technical scenarios, not analyst price targets or guaranteed highs/lows. "
+            "They do not represent the overall ASTRA verdict, which remains blocked until the full fundamental and risk review passes."
+        ),
+    )
+
+
+def _finite_positive(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return float(value)
