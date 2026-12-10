@@ -1,4 +1,4 @@
-"""Typed, fail-closed central decision contract for ASTRA."""
+"""Typed central decision contract with provisional signals gated on market-data quality."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ EvidenceState = Literal["available", "partial", "unavailable"]
 # component inputs and final verdicts pass point-in-time out-of-sample review.
 # Keep weights and thresholds here versioned with the methodology document.
 DECISION_MODEL_CONFIG = {
-    "version": "astra-decision-v1",
+    "version": "astra-decision-v1.1",
     "score_enabled": False,
     "dimension_weights": {
         "technical_strength": 0.25,
@@ -164,13 +164,14 @@ def build_decision(
     fundamental_report: dict[str, Any] | None,
     market_activity: dict[str, Any] | None = None,
 ) -> DecisionResponse:
-    """Summarize verified evidence without inventing a score or a trade plan."""
+    """Summarize evidence; issue provisional directions only from fresh, validated market rules."""
     quality_raw = row.get("quality") if isinstance(row.get("quality"), dict) else {}
     reasons = [str(value) for value in quality_raw.get("reasons", []) if value]
     simulated = bool(row.get("simulated"))
     usable = bool(quality_raw.get("usable"))
     stale = bool(quality_raw.get("stale"))
     price = row.get("price")
+    price_ready = isinstance(price, (int, float)) and not isinstance(price, bool) and price > 0
     as_of = row.get("data_timestamp")
 
     report = fundamental_report if isinstance(fundamental_report, dict) else {}
@@ -178,14 +179,14 @@ def build_decision(
     summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
     fundamental_complete = summary.get("state") == "complete"
     missing = list(dict.fromkeys(str(value) for value in summary.get("missing_checks", []) if value))
-    if not as_of or price is None:
-        missing.append("A timestamped market price is unavailable.")
+    if not as_of or not price_ready:
+        missing.append("A timestamped, positive market price is unavailable.")
     if simulated:
         missing.append("Verified exchange market data is unavailable; the selected feed is simulated.")
     if not usable or stale:
         missing.extend(reasons or ["Market candles did not pass the data-quality checks."])
     if not fundamental_complete:
-        missing.append("Required company fundamentals are not fully verified.")
+        missing.append("Company fundamentals are incomplete; any displayed direction uses technical rules only.")
     activity_missing = [str(value) for value in activity.get("missing_data", []) if value]
     if not activity or activity.get("state") != "available":
         missing.extend(activity_missing or ["Upstox institutional-flow and derivatives data is unavailable."])
@@ -209,19 +210,20 @@ def build_decision(
         simulated=simulated,
         timeframe=timeframe,
     )
-    technical_directions = {
-        str(item.get("technical_direction", item.get("direction", ""))): item
-        for item in signals if isinstance(item, dict)
-    }
+    directional_signals = [
+        item for item in signals
+        if isinstance(item, dict)
+        and item.get("technical_direction", item.get("direction")) in {"BULLISH", "BEARISH"}
+    ]
     positive = [
         f"{item.get('strategy_name', 'A technical rule')} found a bullish setup: {item.get('explanation', '')}"
-        for direction, item in technical_directions.items()
-        if direction == "BULLISH" and item.get("explanation")
+        for item in directional_signals
+        if item.get("technical_direction", item.get("direction")) == "BULLISH" and item.get("explanation")
     ][:3]
     negative = [
         f"{item.get('strategy_name', 'A technical rule')} found a bearish setup: {item.get('explanation', '')}"
-        for direction, item in technical_directions.items()
-        if direction == "BEARISH" and item.get("explanation")
+        for item in directional_signals
+        if item.get("technical_direction", item.get("direction")) == "BEARISH" and item.get("explanation")
     ][:3]
     for finding in (report.get("findings") if isinstance(report.get("findings"), list) else []):
         if len(negative) >= 3:
@@ -231,7 +233,7 @@ def build_decision(
     if not positive and not negative:
         negative.append("No directional technical evidence is available from the selected data window.")
 
-    technical_available = not simulated and usable and not stale and bool(as_of)
+    technical_available = not simulated and usable and not stale and bool(as_of) and price_ready
     fundamentals_state: EvidenceState = "available" if fundamental_complete else "partial" if report else "unavailable"
     components = {
         "technical_strength": ScoreComponent(
@@ -269,13 +271,68 @@ def build_decision(
         ),
     }
 
-    data_state = "available" if not simulated and usable and not stale and price is not None else "partial" if price is not None else "unavailable"
+    data_state = "available" if not simulated and usable and not stale and price_ready else "partial" if price_ready else "unavailable"
     verdict: Verdict = "INSUFFICIENT DATA"
-    explanation = (
-        "ASTRA has some market or company evidence, but important required checks are still missing. "
-        "It is not issuing a Buy or Sell signal."
-    )
     status: Literal["blocked", "research_only", "eligible"] = "blocked"
+    explanation = (
+        "ASTRA cannot issue a signal because the selected market data is missing, simulated, stale, or failed quality checks."
+    )
+    action = "Wait for fresh, verified market candles. ASTRA will not infer a direction from stale, simulated, or invalid data."
+
+    if technical_available:
+        status = "research_only"
+        if technical_scenario.direction == "BULLISH":
+            verdict = "BUY"
+            bullish_count = sum(
+                item.get("technical_direction", item.get("direction")) == "BULLISH"
+                for item in directional_signals
+            )
+            bearish_count = sum(
+                item.get("technical_direction", item.get("direction")) == "BEARISH"
+                for item in directional_signals
+            )
+            disagreement = f" {bearish_count} bearish rule(s) disagree." if bearish_count else ""
+            explanation = (
+                f"Provisional technical BUY: {bullish_count} rule(s) currently point up.{disagreement} "
+                "This is based on market rules only; the combined company, market, and risk review is incomplete or unvalidated."
+            )
+            action = (
+                "Review the ATR scenario reference, target, and invalidation levels below. Check the open company and risk evidence before acting. "
+                "This is research only; no order is placed."
+            )
+        elif technical_scenario.direction == "BEARISH":
+            verdict = "SELL / EXIT"
+            bearish_count = sum(
+                item.get("technical_direction", item.get("direction")) == "BEARISH"
+                for item in directional_signals
+            )
+            bullish_count = sum(
+                item.get("technical_direction", item.get("direction")) == "BULLISH"
+                for item in directional_signals
+            )
+            disagreement = f" {bullish_count} bullish rule(s) disagree." if bullish_count else ""
+            explanation = (
+                f"Provisional technical SELL / EXIT: {bearish_count} rule(s) currently point down.{disagreement} "
+                "This uses market rules only; company, wider-market, and personalized risk checks are not combined into this call."
+            )
+            action = (
+                "If you already hold this stock, review the ATR invalidation and target references below. SELL / EXIT is not a short-sale signal. "
+                "This is research only; no order is placed."
+            )
+        elif technical_scenario.direction == "MIXED":
+            verdict = "WAIT"
+            explanation = (
+                "Fresh market data is available, but ASTRA's technical rules are split between up and down. "
+                "It is waiting for a clearer direction; incomplete company and risk checks remain visible below."
+            )
+            action = "Wait for the technical rules to align on a later completed candle. No directional call or order is issued."
+        else:
+            verdict = "WAIT"
+            explanation = (
+                "Fresh market data is available, but none of ASTRA's technical rules currently trigger a directional setup. "
+                "Company and other research checks remain visible below."
+            )
+            action = "Wait for a technical setup to trigger on a completed candle. No directional call or order is issued."
 
     sources = [DecisionSource(
         name=str(row.get("provider", "Market data")),
@@ -308,9 +365,7 @@ def build_decision(
         decision_score=None,
         score_components=components,
         explanation=explanation,
-        suggested_action=(
-            "Wait for required company and risk evidence to be verified. The technical price scenario below is research context only; ASTRA has not issued an overall Buy or Sell signal."
-        ),
+        suggested_action=action,
         positive_factors=positive,
         negative_factors=negative,
         missing_evidence=missing,
@@ -446,7 +501,7 @@ def _build_technical_scenario(
         explanation=explanation,
         limitation=(
             "ATR targets are mechanical technical scenarios, not analyst price targets or guaranteed highs/lows. "
-            "They do not represent the overall ASTRA verdict, which remains blocked until the full fundamental and risk review passes."
+            "A provisional technical signal does not include all company fundamentals, broader market context, or personalized risk settings."
         ),
     )
 
