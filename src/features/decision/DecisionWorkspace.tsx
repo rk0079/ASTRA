@@ -264,6 +264,21 @@ export function DecisionWorkspace() {
         <p className="decision-scenario-limit">{decision.technical_scenario.limitation} {decision.technical_scenario.risk_reward_to_target_2 !== null && `Target 2 scenario is ${decision.technical_scenario.risk_reward_to_target_2.toFixed(1)}R from the reference.`}</p>
       </section>}
 
+      {decision?.next_candle_outlook && <section className="decision-candle-outlook">
+        <div className="decision-candle-outlook-heading">
+          <div><span className="eyebrow">COMPLETED-CANDLE RESEARCH · NO PROBABILITY</span><h2>Next candle outlook</h2><p>{decision.next_candle_outlook.horizon} · data through {formatTime(decision.next_candle_outlook.as_of)}</p></div>
+          <span className={`decision-candle-bias ${decision.next_candle_outlook.bias === "UP BIAS" ? "up" : decision.next_candle_outlook.bias === "DOWN BIAS" ? "down" : decision.next_candle_outlook.bias === "NEUTRAL" ? "neutral" : "unavailable"}`}>{decision.next_candle_outlook.bias}</span>
+        </div>
+        <p className="decision-candle-outlook-explanation">{decision.next_candle_outlook.explanation}</p>
+        <div className="decision-candle-outlook-grid">
+          <div><small>Rule votes · up / down</small><strong>{decision.next_candle_outlook.bullish_rules} / {decision.next_candle_outlook.bearish_rules}</strong></div>
+          <div><small>Last completed close</small><strong>{formatScenarioPrice(decision.next_candle_outlook.last_close)}</strong></div>
+          <div><small>ATR reference band</small><strong>{decision.next_candle_outlook.range_reference_low === null || decision.next_candle_outlook.range_reference_high === null ? "Unavailable" : `${formatScenarioPrice(decision.next_candle_outlook.range_reference_low)} – ${formatScenarioPrice(decision.next_candle_outlook.range_reference_high)}`}</strong></div>
+        </div>
+        {decision.next_candle_outlook.evidence.length > 0 && <details className="decision-candle-evidence"><summary>Active candle rules ({decision.next_candle_outlook.evidence_count})</summary><ul>{decision.next_candle_outlook.evidence.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}
+        <p className="decision-candle-outlook-limit">{decision.next_candle_outlook.range_method} {decision.next_candle_outlook.limitation}</p>
+      </section>}
+
       {decision && <section className="decision-explain-grid">
         <article className="decision-explain-card"><span className="eyebrow">WHY ASTRA SAYS THIS</span><h2>What the evidence shows</h2><div className="decision-factor-columns"><div><h3><ArrowUpRight size={15} />Positive evidence</h3>{decision.positive_factors.length ? <ul>{decision.positive_factors.map((factor, index) => <li key={index}>{factor}</li>)}</ul> : <p>No verified positive factor is available yet.</p>}</div><div><h3><ArrowDownRight size={15} />Risks and negatives</h3>{decision.negative_factors.length ? <ul>{decision.negative_factors.map((factor, index) => <li key={index}>{factor}</li>)}</ul> : <p>No verified negative factor is available yet.</p>}</div></div></article>
         <article className="decision-explain-card decision-action-plan"><span className="eyebrow">DECISION QUALITY</span><h2>{decision.missing_evidence.length ? `${decision.missing_evidence.length} checks still open` : "Evidence review"}</h2><p>Entry, target and stop references appear only when valid candles and ATR support a technical scenario. They are not guaranteed price targets. No order is submitted.</p><div className="decision-quality-line"><Clock3 size={14} />{decision.data_quality.state === "available" ? "Market series passed basic freshness and quality checks." : "Market data is incomplete, simulated, stale or failed a quality check."}</div></article>

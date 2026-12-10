@@ -172,6 +172,23 @@ export interface StockDecision {
   positive_factors: string[];
   negative_factors: string[];
   missing_evidence: string[];
+  next_candle_outlook: {
+    method_version: "completed-candle-rules-v1";
+    state: "available" | "unavailable";
+    horizon: "next 15-minute candle" | "next daily candle";
+    bias: "UP BIAS" | "DOWN BIAS" | "NEUTRAL" | "UNAVAILABLE";
+    bullish_rules: number;
+    bearish_rules: number;
+    evidence_count: number;
+    as_of: string | null;
+    last_close: number | null;
+    range_reference_low: number | null;
+    range_reference_high: number | null;
+    range_method: string;
+    evidence: string[];
+    explanation: string;
+    limitation: string;
+  };
   technical_scenario?: {
     state: "available" | "watching" | "unavailable";
     direction: "BULLISH" | "BEARISH" | "MIXED" | "NONE";

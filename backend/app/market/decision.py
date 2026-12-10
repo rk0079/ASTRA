@@ -17,7 +17,7 @@ EvidenceState = Literal["available", "partial", "unavailable"]
 # component inputs and final verdicts pass point-in-time out-of-sample review.
 # Keep weights and thresholds here versioned with the methodology document.
 DECISION_MODEL_CONFIG = {
-    "version": "astra-decision-v1.1",
+    "version": "astra-decision-v1.2",
     "score_enabled": False,
     "dimension_weights": {
         "technical_strength": 0.25,
@@ -123,6 +123,28 @@ class TechnicalScenario(BaseModel):
     limitation: str
 
 
+class NextCandleOutlook(BaseModel):
+    """Transparent next-bar direction bias from active completed-candle rules."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    method_version: Literal["completed-candle-rules-v1"] = "completed-candle-rules-v1"
+    state: Literal["available", "unavailable"]
+    horizon: Literal["next 15-minute candle", "next daily candle"]
+    bias: Literal["UP BIAS", "DOWN BIAS", "NEUTRAL", "UNAVAILABLE"]
+    bullish_rules: int = Field(ge=0)
+    bearish_rules: int = Field(ge=0)
+    evidence_count: int = Field(ge=0)
+    as_of: str | None
+    last_close: float | None
+    range_reference_low: float | None
+    range_reference_high: float | None
+    range_method: str
+    evidence: list[str] = Field(default_factory=list)
+    explanation: str
+    limitation: str
+
+
 class DecisionResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -143,6 +165,7 @@ class DecisionResponse(BaseModel):
     negative_factors: list[str]
     missing_evidence: list[str]
     technical_scenario: TechnicalScenario
+    next_candle_outlook: NextCandleOutlook
     entry_zone: dict[str, float] | None = None
     targets: dict[str, float] | None = None
     stop_loss: float | None = None
@@ -234,6 +257,15 @@ def build_decision(
         negative.append("No directional technical evidence is available from the selected data window.")
 
     technical_available = not simulated and usable and not stale and bool(as_of) and price_ready
+    next_candle_outlook = _build_next_candle_outlook(
+        timeframe=timeframe,
+        available=technical_available,
+        direction=technical_scenario.direction,
+        signals=directional_signals,
+        as_of=as_of,
+        price=price,
+        atr14=technical_scenario.atr14,
+    )
     fundamentals_state: EvidenceState = "available" if fundamental_complete else "partial" if report else "unavailable"
     components = {
         "technical_strength": ScoreComponent(
@@ -370,6 +402,7 @@ def build_decision(
         negative_factors=negative,
         missing_evidence=missing,
         technical_scenario=technical_scenario,
+        next_candle_outlook=next_candle_outlook,
         entry_zone=None,
         targets=None,
         stop_loss=None,
@@ -393,6 +426,94 @@ def build_decision(
         analysis_timestamp=datetime.now(timezone.utc),
         model_version=DECISION_MODEL_CONFIG["version"],
         validation_status=status,
+    )
+
+
+def _build_next_candle_outlook(
+    *,
+    timeframe: Timeframe,
+    available: bool,
+    direction: Literal["BULLISH", "BEARISH", "MIXED", "NONE"],
+    signals: list[Any],
+    as_of: str | None,
+    price: Any,
+    atr14: Any,
+) -> NextCandleOutlook:
+    """Summarize active rule votes for one future bar; never imply calibrated odds."""
+    horizon: Literal["next 15-minute candle", "next daily candle"] = (
+        "next 15-minute candle" if timeframe == "intraday" else "next daily candle"
+    )
+    close = _finite_positive(price)
+    atr_value = _finite_positive(atr14)
+    bullish_rules = sum(
+        item.get("technical_direction", item.get("direction")) == "BULLISH"
+        for item in signals if isinstance(item, dict)
+    ) if available else 0
+    bearish_rules = sum(
+        item.get("technical_direction", item.get("direction")) == "BEARISH"
+        for item in signals if isinstance(item, dict)
+    ) if available else 0
+    evidence = [
+        f"{item.get('strategy_name', 'Technical rule')}: {item.get('explanation', '')}"
+        for item in signals
+        if available
+        and isinstance(item, dict)
+        and item.get("technical_direction", item.get("direction")) in {"BULLISH", "BEARISH"}
+        and item.get("explanation")
+    ][:6]
+    if not available or close is None or not as_of:
+        return NextCandleOutlook(
+            state="unavailable", horizon=horizon, bias="UNAVAILABLE",
+            bullish_rules=0, bearish_rules=0, evidence_count=0,
+            as_of=as_of, last_close=None, range_reference_low=None,
+            range_reference_high=None,
+            range_method="Unavailable until fresh, validated, non-simulated candles are available.",
+            evidence=[],
+            explanation="ASTRA cannot form a next-candle outlook from the current market data.",
+            limitation="This is an experimental rule-based research view, not a calibrated prediction or trading instruction.",
+        )
+
+    bias: Literal["UP BIAS", "DOWN BIAS", "NEUTRAL", "UNAVAILABLE"] = (
+        "UP BIAS" if direction == "BULLISH"
+        else "DOWN BIAS" if direction == "BEARISH"
+        else "NEUTRAL"
+    )
+    if bias == "UP BIAS":
+        explanation = (
+            f"Up-bias for the {horizon}: {bullish_rules} active completed-candle rule(s) point up "
+            f"and {bearish_rules} point down."
+        )
+    elif bias == "DOWN BIAS":
+        explanation = (
+            f"Down-bias for the {horizon}: {bearish_rules} active completed-candle rule(s) point down "
+            f"and {bullish_rules} point up."
+        )
+    elif bullish_rules or bearish_rules:
+        explanation = (
+            f"Neutral for the {horizon}: completed-candle rules are split "
+            f"({bullish_rules} up, {bearish_rules} down)."
+        )
+    else:
+        explanation = f"Neutral for the {horizon}: no directional rule triggered on the latest completed candle."
+
+    range_low = max(0.0, close - 0.5 * atr_value) if atr_value is not None else None
+    range_high = close + 0.5 * atr_value if atr_value is not None else None
+    range_method = (
+        "Reference band: last close ± 0.5 × ATR 14 (one ATR wide); this is not a predicted high/low."
+        if atr_value is not None
+        else "ATR 14 is unavailable, so no price-range reference is shown."
+    )
+    return NextCandleOutlook(
+        state="available", horizon=horizon, bias=bias,
+        bullish_rules=bullish_rules, bearish_rules=bearish_rules,
+        evidence_count=bullish_rules + bearish_rules, as_of=as_of,
+        last_close=close, range_reference_low=range_low,
+        range_reference_high=range_high, range_method=range_method,
+        evidence=evidence, explanation=explanation,
+        limitation=(
+            "Experimental rule-based outlook using completed candles; ASTRA has not walk-forward validated its accuracy. "
+            "No probability is supplied, and the ATR band is a volatility reference rather than a forecast guarantee."
+        ),
     )
 
 
