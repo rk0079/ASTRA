@@ -357,7 +357,10 @@ async def analyze_stock_decision(
     """Produce the central, typed stock decision from market and fundamental evidence."""
     interval_by_timeframe = {
         "intraday": "15m",
-        "swing": "1h",
+        # Swing reviews cover days to weeks, so use completed daily candles.
+        # Hourly Upstox history can lag the latest full exchange session and
+        # incorrectly fail freshness checks outside market hours.
+        "swing": "1d",
         "short_term": "1d",
         "long_term": "1d",
     }
