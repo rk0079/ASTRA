@@ -215,6 +215,24 @@ class DecisionAnalysisRequest(BaseModel):
     timeframe: Timeframe = "swing"
 
 
+def _upstox_market_error_detail(error: UpstoxAPIError) -> str:
+    """Return a user-safe provider failure reason without response bodies or credentials."""
+    status = error.status_code
+    code = re.sub(r"[^A-Za-z0-9_-]", "", error.error_code or "")[:80]
+    reference = f"HTTP {status}" if status is not None else "connection error"
+    if code:
+        reference += f"; Upstox code {code}"
+    if status == 401:
+        return f"Upstox rejected the configured Analytics Token ({reference}). Replace it in Render with the currently active token, then recheck."
+    if status == 403:
+        return f"Upstox denied this market-data request ({reference}). Confirm the active Analytics Token and ask Upstox to confirm access for this endpoint."
+    if status == 429:
+        return f"Upstox rate-limited this request ({reference}). Wait briefly, then recheck."
+    if status is not None and status >= 500:
+        return f"Upstox is temporarily failing this market-data request ({reference}). Recheck shortly."
+    return f"Upstox could not provide the requested market data ({reference}). Recheck the selected instrument and try again."
+
+
 class InstrumentListRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -288,6 +306,8 @@ def market_candles(
         return market_service.fetch(instrument, interval=interval, limit=limit)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except UpstoxAPIError as error:
+        raise HTTPException(status_code=503, detail=_upstox_market_error_detail(error)) from error
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail="Market data provider request failed") from error
 
@@ -371,6 +391,8 @@ async def analyze_stock_decision(
         return build_decision(instrument.to_dict(), request.timeframe, row, report, market_activity)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except UpstoxAPIError as error:
+        raise HTTPException(status_code=503, detail=_upstox_market_error_detail(error)) from error
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail="Market data provider request failed") from error
 
@@ -401,6 +423,8 @@ async def market_scanner(
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except UpstoxAPIError as error:
+        raise HTTPException(status_code=503, detail=_upstox_market_error_detail(error)) from error
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail="Market data provider request failed") from error
 

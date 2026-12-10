@@ -16,6 +16,7 @@ from app.market.provider import MARKET_TIMEZONE, MockMarketDataProvider, SUPPORT
 from app.market.quality import normalize_and_validate
 from app.market.risk import RiskSettings, evaluate_trade, market_session_status
 from app.market.strategies import generate_signals
+from app.market.upstox import UpstoxAPIError
 
 
 logger = logging.getLogger("astra.market")
@@ -244,6 +245,29 @@ class MarketDataService:
                 return self.provider.fetch_historical(instrument, interval, limit)
             except ValueError:
                 raise
+            except UpstoxAPIError as error:
+                last_exception = error
+                self.last_error = (
+                    f"Upstox HTTP {error.status_code}"
+                    + (f" code {error.error_code}" if error.error_code else "")
+                    if error.status_code is not None
+                    else "Upstox request unavailable"
+                )
+                retryable = (
+                    error.status_code is None
+                    or error.status_code == 429
+                    or error.status_code >= 500
+                )
+                if not retryable:
+                    break
+                if attempt < self.retry_attempts:
+                    self.retry_count += 1
+                    logger.warning(
+                        "market provider retry=%d/%d provider=%s symbol=%s upstream_status=%s upstream_code=%s",
+                        attempt, self.retry_attempts, self.provider.name, instrument.symbol,
+                        error.status_code, error.error_code or "unknown",
+                    )
+                    time.sleep(min(0.05 * (2 ** (attempt - 1)), 0.25))
             except Exception as error:  # Provider failures are surfaced with a bounded retry count.
                 last_exception = error
                 self.last_error = type(error).__name__
@@ -255,6 +279,12 @@ class MarketDataService:
                     )
                     time.sleep(min(0.05 * (2 ** (attempt - 1)), 0.25))
         self.failure_count += 1
+        if isinstance(last_exception, UpstoxAPIError):
+            logger.error(
+                "market provider failed symbol=%s upstream_status=%s upstream_code=%s",
+                instrument.symbol, last_exception.status_code, last_exception.error_code or "unknown",
+            )
+            raise last_exception
         logger.error(
             "market provider failed after retries symbol=%s error=%s",
             instrument.symbol,

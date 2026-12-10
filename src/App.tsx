@@ -169,7 +169,7 @@ function App() {
           <div className="mobile-brand"><span className="brand-mark"><Activity size={18} /></span><strong>ASTRA</strong></div>
           <div className="breadcrumbs"><span>ASTRA</span><span className="crumb-sep">/</span><strong>{title}</strong></div>
           <div className="topbar-actions">
-            <div className="market-status"><span className="status-dot muted" />{system?.market_data === "available" ? "Data provider configured" : "Market data unavailable"}</div>
+            <div className="market-status"><span className="status-dot muted" />{system?.market_data === "available" ? "Upstox configured" : "Market data unavailable"}</div>
             <button className="icon-button" aria-label="Notifications"><Bell size={17} /></button>
             <Link className="user-chip" to="/settings" title={userEmail ?? "Account settings"}>{userEmail ? userEmail.slice(0, 1).toUpperCase() : "A"}</Link>
           </div>

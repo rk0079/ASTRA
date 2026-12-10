@@ -71,7 +71,14 @@ class UpstoxMarketDataProvider:
         unit, unit_interval, candle_minutes = INTERVAL_PATHS[interval]
         today = datetime.now(MARKET_TIMEZONE).date()
         trading_days = max(8, int((limit * candle_minutes / 375) * 1.55) + 8)
-        calendar_days = min(730, int(trading_days * 1.45) + 7)
+        requested_calendar_days = int(trading_days * 1.45) + 7
+        # Upstox V3 limits historical ranges to one month for minute intervals
+        # through 15m, one quarter for longer minute/hour intervals, and one
+        # decade for daily candles. Stay a little inside the month/quarter edges.
+        max_calendar_days = 30 if unit == "minutes" and candle_minutes <= 15 else (
+            89 if unit in {"minutes", "hours"} else 3650
+        )
+        calendar_days = min(max_calendar_days, requested_calendar_days)
         from_date = today - timedelta(days=calendar_days)
         previous_day = today - timedelta(days=1)
         encoded_key = quote(key, safe="")
